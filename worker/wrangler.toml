@@ -1,0 +1,8 @@
+# Universal AI Laboratory copilot Worker.
+# Deploy with: npx wrangler deploy --config worker/wrangler.toml
+# Then add the META_MODEL_API_KEY secret in the Cloudflare dashboard
+# (existing shared Muse key value; never commit any key to this repo).
+name = "universal-lab-ai"
+main = "ai-proxy.js"
+compatibility_date = "2026-12-19"
+workers_dev = true

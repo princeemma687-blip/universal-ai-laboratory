@@ -1,0 +1,110 @@
+:root {
+  --navy: #0a1830;
+  --panel: #10233d;
+  --panel2: #0d1f38;
+  --cyan: #39c2d7;
+  --cyan-dim: #1e5a84;
+  --text: #e8f4ff;
+  --muted: #9db8d2;
+  --warn: #ffd166;
+  --bad: #ff8fa3;
+  --good: #7ee2a8;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--navy); color: var(--text);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+header { padding: 16px 20px 4px; }
+header h1 { margin: 0; font-size: 24px; letter-spacing: 0.02em; }
+.subtitle { color: var(--muted); margin: 4px 0 0; }
+.status-line { color: var(--cyan); font-family: ui-monospace, monospace; font-size: 13px; margin: 6px 0 0; }
+main {
+  display: grid; gap: 16px; padding: 16px 20px;
+  grid-template-columns: 330px 1fr 330px;
+  grid-template-areas: "left bench right" "left notebook right";
+}
+#left-rail { grid-area: left; display: flex; flex-direction: column; gap: 16px; }
+#bench { grid-area: bench; }
+#right-rail { grid-area: right; display: flex; flex-direction: column; gap: 16px; }
+#notebook { grid-area: notebook; }
+@media (max-width: 1100px) {
+  main { grid-template-columns: 1fr; grid-template-areas: "bench" "left" "right" "notebook"; }
+}
+aside, section {
+  background: var(--panel); border: 1px solid #1e3a5c; border-radius: 10px; padding: 14px;
+}
+h2 { font-size: 16px; margin: 0 0 10px; color: var(--cyan); }
+h3 { font-size: 14px; margin: 14px 0 8px; color: var(--cyan); }
+h4 { font-size: 13px; margin: 12px 0 6px; color: var(--cyan); }
+.badge { font-size: 11px; color: var(--muted); font-weight: normal; }
+label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+label.check { display: flex; gap: 8px; align-items: center; color: var(--text); }
+select, input[type="number"], input[type="text"], input[type="url"], textarea {
+  width: 100%; padding: 9px; border-radius: 6px;
+  background: var(--navy); color: var(--text); border: 1px solid #1e3a5c; font-size: 14px;
+}
+input[type="range"] { width: 100%; }
+.inline-fields { display: flex; gap: 8px; }
+.inline-fields > * { flex: 1; }
+.button-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+button {
+  background: #16405e; color: var(--text); border: 1px solid var(--cyan);
+  border-radius: 8px; padding: 11px 13px; font-size: 14px; cursor: pointer; min-height: 46px;
+}
+button:active { background: var(--cyan-dim); }
+.question-text { background: var(--panel2); border-left: 3px solid var(--cyan); padding: 8px 10px; font-size: 13px; }
+.note { color: var(--muted); font-size: 13px; }
+.assumptions li { color: var(--warn); font-size: 13px; }
+.assumptions li.clarify { color: var(--bad); }
+#confirm-panel { border: 1px solid var(--cyan); border-radius: 8px; padding: 10px; margin-top: 12px; background: var(--panel2); }
+#confirm-panel ul { margin: 6px 0; padding-left: 18px; font-size: 13px; }
+#procedure-list { padding-left: 20px; margin: 0; }
+#procedure-list li { margin: 8px 0; cursor: pointer; color: var(--muted); }
+#procedure-list li.done { color: var(--good); text-decoration: line-through; }
+#procedure-list li.current { color: var(--text); font-weight: 600; border-left: 3px solid var(--cyan); padding-left: 6px; }
+.prep-controls { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.intervention {
+  background: rgba(255, 209, 102, 0.12); border: 1px solid var(--warn); color: var(--warn);
+  border-radius: 8px; padding: 10px; font-size: 13px;
+}
+#bench3d-container { width: 100%; height: 440px; background: var(--panel2); border-radius: 8px; overflow: hidden; }
+#bench3d-container canvas { display: block; }
+canvas#bench-canvas { width: 100%; height: auto; background: var(--panel2); border-radius: 8px; }
+#controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+#readouts, .cam-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 12px; }
+#readouts dt, .cam-stats dt { color: var(--muted); font-size: 12px; }
+#readouts dd, .cam-stats dd { margin: 2px 0 0; font-family: ui-monospace, monospace; }
+.meniscus-row { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 14px; align-items: flex-start; }
+.meniscus-row > div { flex: 1; min-width: 240px; }
+#meniscus-canvas, #ph-canvas { background: var(--panel2); border-radius: 8px; max-width: 100%; height: auto; }
+.camera-stack { position: relative; width: 100%; aspect-ratio: 4 / 3; background: #000; border-radius: 8px; overflow: hidden; }
+.camera-stack video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+.camera-stack canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.copilot-answer { background: var(--panel2); border-left: 3px solid var(--cyan); padding: 10px; font-size: 14px; min-height: 44px; }
+table { width: 100%; border-collapse: collapse; }
+th, td { border-bottom: 1px solid #1e3a5c; padding: 6px; text-align: left; font-family: ui-monospace, monospace; }
+tr.concordant td { color: var(--good); }
+.calc-fields { display: grid; gap: 4px; margin-top: 12px; }
+.rubric-row { margin: 10px 0; }
+.rubric-head { display: flex; justify-content: space-between; font-size: 14px; }
+.rubric-bar { height: 8px; background: #1e3a5c; border-radius: 4px; overflow: hidden; margin: 4px 0; }
+.rubric-bar > div { height: 100%; background: var(--cyan); }
+.rubric-row p { color: var(--muted); font-size: 13px; margin: 2px 0 0; }
+.timeline { font-family: ui-monospace, monospace; font-size: 12px; max-height: 220px; overflow: auto; padding-left: 18px; }
+.timeline-mistake { color: var(--bad); }
+.timeline-ok { color: var(--muted); }
+footer { padding: 0 20px 20px; color: var(--muted); font-size: 13px; }
+
+@media print {
+  body { background: #fff; color: #111; }
+  header .subtitle, #left-rail, #right-rail, #controls, .meniscus-row, footer, #btn-export, #btn-print, #btn-finish-score, .calc-fields { display: none !important; }
+  main { display: block; padding: 0; }
+  section, aside { background: #fff; border: none; color: #111; }
+  h2, h3, h4 { color: #111; }
+  #bench3d-container, #bench-canvas, #ph-canvas { display: none; }
+  .rubric-bar { border: 1px solid #999; }
+  .rubric-bar > div { background: #333; }
+  th, td { border-bottom: 1px solid #ccc; }
+  .note, .rubric-row p { color: #444; }
+}

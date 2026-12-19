@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0a1830">
+<title>Universal AI Laboratory — Titration Practicals V1</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="src/styles.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<header>
+  <h1>Universal AI Laboratory</h1>
+  <p class="subtitle">Immersive titration practicals · hand-tracked 3D bench · deterministic chemistry engine · AI copilot</p>
+  <p id="status-line" class="status-line">Loading…</p>
+</header>
+
+<main>
+  <aside id="left-rail" aria-label="Question and procedure">
+    <section aria-label="Question builder">
+      <h2>Practical Studio</h2>
+      <label for="preset-select">WAEC-style preset question</label>
+      <select id="preset-select"></select>
+      <p id="question-text" class="question-text"></p>
+
+      <h3>Ask for a practical</h3>
+      <label for="nl-input">Describe the titration in your own words</label>
+      <textarea id="nl-input" rows="3" placeholder="Determine the concentration of ethanoic acid using 0.100 mol/dm3 sodium hydroxide, pipette 25.0 cm3, phenolphthalein"></textarea>
+      <button id="btn-nl-parse" type="button">Interpret request</button>
+
+      <h3>Custom question form</h3>
+      <label for="cf-analyte">Analyte (flask, unknown)</label>
+      <select id="cf-analyte"></select>
+      <label for="cf-titrant">Titrant (burette, standard)</label>
+      <select id="cf-titrant"></select>
+      <label for="cf-conc">Titrant concentration</label>
+      <div class="inline-fields">
+        <input id="cf-conc" type="number" step="0.0001" min="0" value="0.100">
+        <select id="cf-unit">
+          <option value="mol/dm3">mol/dm3</option>
+          <option value="g/dm3">g/dm3</option>
+        </select>
+      </div>
+      <label for="cf-volume">Pipette volume (cm3)</label>
+      <input id="cf-volume" type="number" step="0.5" min="5" max="50" value="25.0">
+      <label for="cf-indicator">Indicator</label>
+      <select id="cf-indicator"></select>
+      <label for="cf-aim">Aim</label>
+      <select id="cf-aim">
+        <option value="determineConcentration">Determine concentration</option>
+        <option value="determinePurity">Determine percentage purity</option>
+        <option value="determineWaterOfCrystallisation">Determine water of crystallisation</option>
+        <option value="prepareStandardSolution">Prepare standard solution</option>
+      </select>
+      <label for="cf-teacher-truth">Teacher only: hidden true concentration (mol/dm3, optional)</label>
+      <input id="cf-teacher-truth" type="number" step="0.0001" min="0" placeholder="Leave blank for practice mode">
+      <button id="btn-custom-build" type="button">Review custom question</button>
+      <p id="builder-message" class="note" role="status"></p>
+
+      <div id="confirm-panel" hidden>
+        <h3>Confirm the interpretation</h3>
+        <ul id="confirm-lines"></ul>
+        <ul id="confirm-assumptions" class="assumptions"></ul>
+        <div class="button-row">
+          <button id="btn-confirm-build" type="button">Build bench</button>
+          <button id="btn-cancel-build" type="button">Cancel</button>
+        </div>
+      </div>
+    </section>
+
+    <section aria-label="Procedure">
+      <h2>Procedure</h2>
+      <ol id="procedure-list">
+        <li data-step="rinse-burette">Rinse burette with titrant (not water)</li>
+        <li data-step="fill-burette">Fill burette, remove funnel, expel air bubble</li>
+        <li data-step="pipette">Pipette aliquot (rinse pipette with analyte)</li>
+        <li data-step="indicator">Add indicator (none for KMnO4)</li>
+        <li data-step="rough">Rough titre</li>
+        <li data-step="accurate">Accurate titres: drop-by-drop near endpoint, swirl continuously</li>
+        <li data-step="read">Read meniscus at eye level to 0.05 cm3 (top of meniscus for KMnO4)</li>
+        <li data-step="concordant">Repeat until titres are concordant within ±0.10 cm3</li>
+        <li data-step="calculate">Average concordant titres and calculate with units</li>
+      </ol>
+      <div class="prep-controls">
+        <div class="button-row">
+          <button id="btn-rinse-titrant" type="button">Rinse burette with titrant</button>
+          <button id="btn-rinse-water" type="button">Rinse with water</button>
+        </div>
+        <label class="check"><input id="chk-funnel" type="checkbox" checked> Funnel removed</label>
+        <label class="check"><input id="chk-bubble" type="checkbox" checked> Air bubble expelled</label>
+        <button id="btn-fill" type="button">Fill burette</button>
+        <div class="button-row">
+          <button id="btn-pipette-analyte" type="button">Rinse pipette with analyte + pipette</button>
+          <button id="btn-pipette-water" type="button">Rinse pipette with water</button>
+        </div>
+        <label for="indicator-select">Indicator to add</label>
+        <select id="indicator-select"></select>
+        <button id="btn-add-indicator" type="button">Add indicator</button>
+        <button id="btn-rough-done" type="button">Rough titre done</button>
+      </div>
+      <p id="intervention-banner" class="intervention" role="alert" hidden></p>
+    </section>
+  </aside>
+
+  <section id="bench" aria-label="Virtual bench">
+    <h2>3D Workbench <span class="badge" id="bench-mode">Loading 3D bench…</span></h2>
+    <div id="bench3d-container" aria-label="3D titration bench"></div>
+    <canvas id="bench-canvas" width="760" height="440" hidden></canvas>
+    <div id="controls">
+      <button id="btn-stream" type="button">Stream (+0.50 cm3)</button>
+      <button id="btn-drop" type="button">Drop (+0.10 cm3)</button>
+      <button id="btn-single-drop" type="button">Single drop (+0.05 cm3)</button>
+      <button id="btn-swirl" type="button">Swirl flask</button>
+      <button id="btn-record" type="button">Record titre</button>
+      <button id="btn-reset" type="button">New aliquot (reset)</button>
+    </div>
+    <dl id="readouts">
+      <div><dt>Titrant added</dt><dd id="readout-volume">0.00 cm3</dd></div>
+      <div><dt>Burette reading</dt><dd id="readout-burette">0.00 cm3</dd></div>
+      <div><dt>Flask colour</dt><dd id="readout-colour">—</dd></div>
+      <div><dt>Endpoint</dt><dd id="readout-endpoint">Not yet</dd></div>
+      <div><dt>pH (learning overlay, not a meter)</dt><dd id="readout-ph">—</dd></div>
+    </dl>
+    <div class="meniscus-row">
+      <canvas id="meniscus-canvas" width="300" height="150" aria-label="Meniscus zoom view"></canvas>
+      <div>
+        <label for="reading-input">Your meniscus reading (cm3)</label>
+        <div class="inline-fields">
+          <input id="reading-input" type="number" step="0.05" min="0" max="50" placeholder="e.g. 21.25">
+          <select id="meniscus-rule">
+            <option value="bottom">Bottom of meniscus</option>
+            <option value="top">Top of meniscus (KMnO4)</option>
+          </select>
+        </div>
+        <button id="btn-submit-reading" type="button">Submit reading</button>
+        <p id="reading-feedback" class="note"></p>
+      </div>
+    </div>
+  </section>
+
+  <aside id="right-rail" aria-label="Camera and copilot">
+    <section aria-label="Camera centre">
+      <h2>Camera Centre</h2>
+      <div class="camera-stack">
+        <video id="camera-video" playsinline muted></video>
+        <canvas id="ghost-canvas" width="320" height="240" aria-label="Hand landmark overlay"></canvas>
+      </div>
+      <canvas id="luma-canvas" width="32" height="24" hidden></canvas>
+      <label for="camera-select">Camera</label>
+      <select id="camera-select"><option value="">Default camera</option></select>
+      <label class="check"><input id="chk-hand" type="checkbox" checked> Hand-tracking enabled (touch always available)</label>
+      <div class="button-row">
+        <button id="btn-camera-start" type="button">Start hand-tracking</button>
+        <button id="btn-camera-stop" type="button">Stop</button>
+      </div>
+      <dl class="cam-stats">
+        <div><dt>Negotiated</dt><dd id="cam-settings">—</dd></div>
+        <div><dt>Rate</dt><dd id="cam-fps">—</dd></div>
+        <div><dt>Confidence</dt><dd id="cam-confidence">—</dd></div>
+      </dl>
+      <p id="cam-lighting" class="note">Lighting check appears when the camera starts. Target capture 720p; actual negotiated settings are shown above.</p>
+      <p id="hand-status" class="note">Hand-tracking off. Pinch grabs the flask, circling swirls it, tilting pours, pointing selects apparatus. The burette tap stays touch-controlled (single-camera depth limit).</p>
+      <p id="gesture-status" class="note"></p>
+      <label for="sensitivity-range">Pinch sensitivity</label>
+      <input id="sensitivity-range" type="range" min="0.6" max="1.8" step="0.1" value="1">
+      <button id="btn-calibrate" type="button">Calibrate reach zone</button>
+      <p id="calibration-status" class="note"></p>
+    </section>
+
+    <section aria-label="AI copilot">
+      <h2>AI Lab Copilot</h2>
+      <label for="copilot-endpoint">Copilot Worker endpoint (optional)</label>
+      <input id="copilot-endpoint" type="url" value="https://universal-lab-ai.princeemma687.workers.dev/copilot" placeholder="https://your-worker.workers.dev/copilot">
+      <label for="copilot-question">Ask the copilot</label>
+      <input id="copilot-question" type="text" placeholder="Why is my indicator wrong?">
+      <div class="button-row">
+        <button id="btn-copilot-ask" type="button">Ask</button>
+        <button id="btn-copilot-hint" type="button">Hint for my next step</button>
+      </div>
+      <p id="copilot-answer" class="copilot-answer"></p>
+      <p id="copilot-source" class="note"></p>
+    </section>
+  </aside>
+
+  <section id="notebook" aria-label="Lab notebook and results">
+    <h2>Lab Notebook</h2>
+    <table>
+      <thead><tr><th>Titre #</th><th>Volume (cm3)</th><th>Concordance</th></tr></thead>
+      <tbody id="notebook-body"></tbody>
+    </table>
+    <p>Average of concordant titres: <strong id="notebook-average">—</strong></p>
+    <p>Engine concentration from your titres: <strong id="notebook-result">—</strong></p>
+    <canvas id="ph-canvas" width="520" height="220" aria-label="pH titration curve learning overlay"></canvas>
+    <div class="calc-fields">
+      <label for="calc-average-input">Your average titre (cm3)</label>
+      <input id="calc-average-input" type="number" step="0.01" min="0" placeholder="e.g. 21.27">
+      <label for="calc-conc-input">Your calculated concentration (mol/dm3)</label>
+      <input id="calc-conc-input" type="number" step="0.0001" min="0" placeholder="e.g. 0.0851">
+      <button id="btn-submit-calc" type="button">Submit calculation</button>
+    </div>
+    <div class="button-row">
+      <button id="btn-finish-score" type="button">Finish &amp; score</button>
+      <button id="btn-export" type="button">Export session JSON</button>
+      <button id="btn-print" type="button">Print results</button>
+    </div>
+    <p id="export-note" class="note"></p>
+
+    <div id="results-card" hidden>
+      <h3>Results — <span id="results-total">—</span> · <span id="results-grade">—</span></h3>
+      <div id="rubric-list"></div>
+      <h4>Calculation walkthrough</h4>
+      <ol id="walkthrough-list"></ol>
+    </div>
+
+    <h3>Session timeline (scoring overlay)</h3>
+    <ul id="timeline-list" class="timeline"></ul>
+  </section>
+</main>
+
+<footer>
+  <p>Virtual-only laboratory: no real chemicals are handled. Supported families: strong–strong, weak acid–strong base, strong acid–weak base (incl. carbonate), KMnO4 redox, dichromate redox. Unsupported titrations are refused with an explanation — the app never invents chemistry. Hand-tracking video is processed locally in your browser and never uploaded. First load downloads ~18 MB of Three.js/MediaPipe runtime from official CDNs, cached afterwards for offline use.</p>
+</footer>
+<script type="module" src="src/app.js"></script>
+</body>
+</html>
