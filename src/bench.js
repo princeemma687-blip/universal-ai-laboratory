@@ -449,6 +449,45 @@ export function createBenchController(preset = PRESETS[0]) {
       });
       return { titreScore, concordanceScore, calcScore, trueConcentration: session.trueConcentrationForScoring() };
     },
+    // --- Persistence (reload-mid-titration restore; device-local only) ---
+    snapshot() {
+      const s = session.getState();
+      return {
+        kind: 'ual-bench-snapshot', version: 1, savedAt: new Date().toISOString(),
+        input: { ...currentInput },
+        preset: { id: currentPreset.id ?? 'custom', label: currentPreset.label ?? 'Custom question', question: currentPreset.question ?? null },
+        recordedTitres: [...recordedTitres],
+        completedSteps: [...completedSteps],
+        mistakes: mistakes.map((m) => ({ ...m })),
+        additions: additions.map((a) => ({ ...a })),
+        swirlStamps: swirlStamps.map((a) => ({ ...a })),
+        swirlCount, lastSwirlMs, indicatorUsed,
+        readingSubmission: readingSubmission ? { ...readingSubmission } : null,
+        calculationSubmission: calculationSubmission ? { ...calculationSubmission } : null,
+        roughDone, scored,
+        sessionState: { volumeAddedCm3: s.volumeAddedCm3, refillCount: s.refillCount, events: s.events },
+      };
+    },
+    restore(snap) {
+      if (!snap || snap.kind !== 'ual-bench-snapshot' || !snap.input) return { ok: false, errors: ['Not a Universal AI Laboratory snapshot.'] };
+      const created = createSession({ ...snap.input });
+      if (!created.valid) return { ok: false, errors: created.errors ?? ['Snapshot question failed validation.'] };
+      session = created;
+      currentPreset = { ...snap.input, id: snap.preset?.id ?? 'custom', label: snap.preset?.label ?? 'Restored session', question: snap.preset?.question ?? undefined };
+      currentInput = { ...snap.input };
+      recordedTitres.length = 0; recordedTitres.push(...(snap.recordedTitres ?? []));
+      completedSteps.clear(); (snap.completedSteps ?? []).forEach((s) => completedSteps.add(s));
+      mistakes.length = 0; mistakes.push(...(snap.mistakes ?? []));
+      additions.length = 0; additions.push(...(snap.additions ?? []));
+      swirlStamps.length = 0; swirlStamps.push(...(snap.swirlStamps ?? []));
+      swirlCount = snap.swirlCount ?? 0; lastSwirlMs = snap.lastSwirlMs ?? null;
+      indicatorUsed = snap.indicatorUsed ?? snap.input.indicator;
+      readingSubmission = snap.readingSubmission ?? null;
+      calculationSubmission = snap.calculationSubmission ?? null;
+      roughDone = Boolean(snap.roughDone); scored = Boolean(snap.scored);
+      session.restoreState(snap.sessionState);
+      return { ok: true, view: viewModel() };
+    },
     exportSession() {
       const vm = viewModel();
       const res = scored ? results() : null;

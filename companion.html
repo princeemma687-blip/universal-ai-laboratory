@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0a1830">
+<title>Universal AI Laboratory — Phone Camera Companion</title>
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<style>
+  :root {
+    --navy: #0a1830; --panel: #10233d; --panel2: #0d1f38;
+    --cyan: #39c2d7; --cyan-dim: #1e5a84; --text: #e8f4ff;
+    --muted: #9db8d2; --warn: #ffd166; --bad: #ff8fa3; --good: #7ee2a8;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--navy); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  header { padding: 16px 20px 4px; max-width: 560px; margin: 0 auto; }
+  header h1 { margin: 0; font-size: 22px; letter-spacing: 0.02em; }
+  .subtitle { color: var(--muted); margin: 4px 0 0; font-size: 14px; }
+  main { padding: 16px 20px 24px; max-width: 560px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+  section { background: var(--panel); border: 1px solid #1e3a5c; border-radius: 10px; padding: 14px; }
+  h2 { font-size: 16px; margin: 0 0 10px; color: var(--cyan); }
+  .code-display {
+    font-family: ui-monospace, monospace; font-size: 34px; letter-spacing: 0.3em;
+    text-align: center; background: var(--panel2); border: 1px solid var(--cyan);
+    border-radius: 8px; padding: 12px 8px 12px 16px; margin: 8px 0;
+  }
+  .code-display.empty { color: var(--muted); font-size: 16px; letter-spacing: normal; padding: 12px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+  select, input[type="text"] {
+    width: 100%; padding: 11px; border-radius: 6px; background: var(--navy);
+    color: var(--text); border: 1px solid #1e3a5c; font-size: 16px;
+  }
+  input[type="text"] { text-transform: uppercase; font-family: ui-monospace, monospace; letter-spacing: 0.2em; }
+  button {
+    background: #16405e; color: var(--text); border: 1px solid var(--cyan);
+    border-radius: 8px; padding: 12px 14px; font-size: 15px; cursor: pointer; min-height: 48px;
+  }
+  button:active { background: var(--cyan-dim); }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .button-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .button-row button { flex: 1; }
+  video#preview {
+    width: 100%; aspect-ratio: 4 / 3; object-fit: cover; background: #000;
+    border-radius: 8px; display: block; margin-top: 10px;
+  }
+  video#preview.mirrored { transform: scaleX(-1); }
+  .led-row { display: flex; align-items: center; gap: 10px; margin: 10px 0; font-size: 14px; }
+  .led {
+    width: 14px; height: 14px; border-radius: 50%; background: #33506e;
+    border: 1px solid #1e3a5c; flex: none;
+  }
+  .led.pending { background: var(--warn); animation: pulse 1s infinite alternate; }
+  .led.on { background: var(--good); box-shadow: 0 0 8px var(--good); }
+  .led.error { background: var(--bad); }
+  @keyframes pulse { from { opacity: 0.4; } to { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .led.pending { animation: none; } }
+  .led-state { color: var(--muted); margin-left: auto; font-family: ui-monospace, monospace; font-size: 12px; }
+  #status { color: var(--cyan); font-size: 14px; min-height: 20px; }
+  #status.error { color: var(--bad); }
+  .note { color: var(--muted); font-size: 13px; }
+  ol.steps { padding-left: 20px; margin: 8px 0; }
+  ol.steps li { margin: 8px 0; font-size: 14px; }
+  footer { padding: 0 20px 20px; max-width: 560px; margin: 0 auto; color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Phone Camera Companion</h1>
+  <p class="subtitle">Universal AI Laboratory · lend your phone camera to a laptop without one</p>
+</header>
+
+<main>
+  <section aria-label="Pairing">
+    <h2>Pairing code</h2>
+    <div id="code-display" class="code-display empty">No code yet</div>
+    <p class="note">This code must match the one shown on the laptop. Codes expire after 10 minutes — if this one is stale, generate a fresh code on the laptop.</p>
+    <form id="code-form">
+      <label for="code-input">Type the code from the laptop (if you did not scan the QR)</label>
+      <input id="code-input" type="text" inputmode="text" autocomplete="off" maxlength="8" placeholder="AB3K7Q">
+      <div class="button-row">
+        <button id="btn-use-code" type="submit">Use this code</button>
+      </div>
+    </form>
+  </section>
+
+  <section aria-label="Camera">
+    <h2>Camera</h2>
+    <label for="camera-select">Choose camera</label>
+    <select id="camera-select"><option value="">Back camera (default)</option></select>
+    <video id="preview" playsinline muted autoplay></video>
+    <div class="button-row">
+      <button id="btn-start" type="button">Start phone camera</button>
+      <button id="btn-stop" type="button" disabled>Stop</button>
+    </div>
+    <div class="led-row"><span id="led-camera" class="led"></span> Camera <span id="led-camera-state" class="led-state">off</span></div>
+    <div class="led-row"><span id="led-signaling" class="led"></span> Signaling (pairing exchange) <span id="led-signaling-state" class="led-state">off</span></div>
+    <div class="led-row"><span id="led-peer" class="led"></span> Peer connected (video to laptop) <span id="led-peer-state" class="led-state">off</span></div>
+    <p id="status" role="status">Enter or scan a pairing code, then tap Start phone camera.</p>
+  </section>
+
+  <section aria-label="Instructions">
+    <h2>How it works</h2>
+    <ol class="steps">
+      <li>On the laptop, open the Universal AI Laboratory and start phone-camera pairing. A QR code and a 6-character code appear.</li>
+      <li>Scan the QR with this phone, or open the pairing link and type the code above.</li>
+      <li>Pick the back camera, tap <strong>Start phone camera</strong>, and allow camera permission.</li>
+      <li>Prop the phone up facing your hands (a stack of books works), keep this page open, and do the practical on the laptop. Your hand movements are tracked from this camera.</li>
+    </ol>
+    <p class="note">Troubleshooting: both devices need internet (they do not need the same Wi-Fi). If the peer light stays amber, check the code matches and has not expired, then stop and start again. Video goes directly from this phone to the laptop over WebRTC; only the short pairing exchange passes through the lab's signaling server.</p>
+  </section>
+</main>
+
+<footer>
+  <p>Virtual-only laboratory. Camera video is streamed only to your paired laptop session and is never recorded or uploaded to a server.</p>
+</footer>
+
+<noscript>
+  <p style="padding: 0 20px; max-width: 560px; margin: 0 auto;">This companion page needs JavaScript and camera permission to stream your phone camera to the laptop. Enable JavaScript, reload, enter the 6-character code from the laptop, and tap Start phone camera.</p>
+</noscript>
+
+<script type="module">
+import {
+  createSignalingClient, createPeerSession, validatePairingCode,
+  normalizePairingCode, parseCompanionCode, DEFAULT_SIGNAL_BASE_URL,
+} from './src/signaling.js';
+
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const signalBase = params.get('signal') || DEFAULT_SIGNAL_BASE_URL;
+let code = parseCompanionCode(location.search);
+let stream = null;
+let session = null;
+let wakeLock = null;
+
+function setLed(name, state, text) {
+  const led = $(`led-${name}`);
+  const label = $(`led-${name}-state`);
+  if (led) led.className = `led${state === 'off' ? '' : ` ${state}`}`;
+  if (label) label.textContent = text ?? state;
+}
+
+function setStatus(text, isError = false) {
+  const el = $('status');
+  el.textContent = text;
+  el.className = isError ? 'error' : '';
+}
+
+function renderCode() {
+  const display = $('code-display');
+  if (code) {
+    display.textContent = code;
+    display.classList.remove('empty');
+    $('code-input').value = code;
+    setStatus(`Code ${code} ready. Pick a camera and tap Start phone camera.`);
+  } else {
+    display.textContent = 'No code yet';
+    display.classList.add('empty');
+    setStatus('Enter or scan a pairing code, then tap Start phone camera.');
+  }
+}
+
+$('code-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const typed = normalizePairingCode($('code-input').value);
+  if (!validatePairingCode(typed)) {
+    setStatus('That code is not valid. Codes are 6 characters using A-Z and 2-9 (never 0, O, 1 or I). Check the laptop and try again.', true);
+    return;
+  }
+  code = typed;
+  const url = new URL(location.href);
+  url.searchParams.set('companion', code);
+  history.replaceState(null, '', url);
+  renderCode();
+});
+
+async function refreshCameras() {
+  const select = $('camera-select');
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const cameras = devices.filter((d) => d.kind === 'videoinput');
+    if (!cameras.length) return;
+    const backIdx = cameras.findIndex((c) => /back|rear|environment/i.test(c.label));
+    select.innerHTML = cameras.map((c, i) => {
+      const label = c.label || `Camera ${i + 1}`;
+      const facing = /front|user|selfie/i.test(label) ? ' (front)' : /back|rear|environment/i.test(label) ? ' (back)' : '';
+      return `<option value="${c.deviceId}">${label}${facing}</option>`;
+    }).join('');
+    select.selectedIndex = backIdx >= 0 ? backIdx : 0;
+  } catch {
+    // Keep the default back-camera option.
+  }
+}
+
+async function keepAwake() {
+  try {
+    wakeLock = await navigator.wakeLock?.request('screen');
+  } catch {
+    wakeLock = null;
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && stream) keepAwake();
+});
+
+function stopAll(message) {
+  session?.close();
+  session = null;
+  stream?.getTracks().forEach((t) => t.stop());
+  stream = null;
+  $('preview').srcObject = null;
+  wakeLock?.release().catch(() => {});
+  wakeLock = null;
+  setLed('camera', 'off');
+  setLed('signaling', 'off');
+  setLed('peer', 'off');
+  $('btn-start').disabled = false;
+  $('btn-stop').disabled = true;
+  if (message) setStatus(message);
+}
+
+async function start() {
+  if (!code) {
+    setStatus('Enter the 6-character code from the laptop first (or scan its QR code).', true);
+    return;
+  }
+  $('btn-start').disabled = true;
+  try {
+    setLed('camera', 'pending', 'starting');
+    setStatus('Starting camera… allow camera permission if asked.');
+    const deviceId = $('camera-select').value;
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: 'environment' } }),
+        width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 },
+      },
+      audio: false,
+    });
+    const preview = $('preview');
+    preview.srcObject = stream;
+    const facing = stream.getVideoTracks()[0]?.getSettings?.().facingMode;
+    preview.classList.toggle('mirrored', facing === 'user');
+    setLed('camera', 'on', 'live');
+    await refreshCameras();
+    keepAwake();
+
+    setLed('signaling', 'pending', 'exchanging');
+    setLed('peer', 'pending', 'connecting');
+    setStatus('Camera live. Pairing with the laptop… keep the laptop pairing screen open.');
+    const signaling = createSignalingClient({ baseUrl: signalBase, code });
+    session = createPeerSession({
+      role: 'host',
+      signaling,
+      onStateChange: (state) => {
+        if (state === 'connected' || state === 'completed') {
+          setLed('signaling', 'on', 'done');
+          setLed('peer', 'on', 'connected');
+          setStatus('Connected — this phone is now the lab camera. Prop it up facing your hands and keep this page open.');
+        } else if (state === 'connecting' || state === 'checking') {
+          setLed('signaling', 'on', 'done');
+          setLed('peer', 'pending', 'connecting');
+        } else if (state === 'disconnected' || state === 'failed' || state === 'closed') {
+          setLed('peer', 'error', state);
+        }
+      },
+    });
+    $('btn-stop').disabled = false;
+    await session.start(stream);
+    if (session.pc.connectionState !== 'connected' && session.pc.connectionState !== 'completed') {
+      setLed('peer', 'error', session.pc.connectionState);
+      setStatus('Pairing did not complete. Check the code matches the laptop and has not expired (10 minutes), then tap Start again.', true);
+      $('btn-start').disabled = false;
+    }
+  } catch (err) {
+    const hint = /NotAllowed|Permission/i.test(err?.name ?? '')
+      ? 'Camera permission was denied. Allow camera access for this page in the browser, then tap Start again.'
+      : `Could not start: ${err?.message ?? err}`;
+    stopAll(null);
+    setLed('camera', 'error', 'error');
+    setStatus(hint, true);
+  }
+}
+
+$('btn-start').addEventListener('click', start);
+$('btn-stop').addEventListener('click', () => stopAll('Stopped. Tap Start phone camera to pair again.'));
+$('camera-select').addEventListener('change', () => {
+  if (stream) stopAll('Camera changed — tap Start phone camera to use the new camera.');
+});
+window.addEventListener('beforeunload', () => {
+  session?.close();
+  stream?.getTracks().forEach((t) => t.stop());
+});
+
+renderCode();
+refreshCameras();
+</script>
+</body>
+</html>

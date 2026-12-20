@@ -51,6 +51,23 @@ else fail(`DOM ids missing from index.html: ${missing.join(', ')}`);
 if (/three@0\.160\.0\/build\/three\.module\.js/.test(html)) pass('import map pins three@0.160.0');
 else fail('import map three pin missing');
 
+// Subpath hosting (GitHub Pages /universal-ai-laboratory/): every local
+// asset reference must be relative, and every SW shell entry must exist.
+const absoluteRefs = [...html.matchAll(/(?:src|href)="\/(?!\/)/g)];
+if (absoluteRefs.length === 0) pass('subpath: no absolute-path asset refs in index.html');
+else fail(`subpath: ${absoluteRefs.length} absolute-path asset refs in index.html`);
+const manifest = JSON.parse(readFileSync(join(root, 'manifest.webmanifest'), 'utf8'));
+if (manifest.scope === './' && manifest.start_url === './index.html') pass('subpath: manifest scope/start_url relative');
+else fail('subpath: manifest scope/start_url not relative');
+const swText = readFileSync(join(root, 'sw.js'), 'utf8');
+const shellEntries = [...swText.matchAll(/'\.\/([^']+)'/g)].map((m) => m[1]).filter((p) => p && !p.endsWith('/'));
+const missingShell = shellEntries.filter((p) => { try { statSync(join(root, p)); return false; } catch { return true; } });
+if (missingShell.length === 0) pass(`subpath: all ${shellEntries.length} service-worker shell files exist`);
+else fail(`subpath: SW shell files missing: ${missingShell.join(', ')}`);
+const appText = readFileSync(join(root, 'src/app.js'), 'utf8');
+if (/serviceWorker\.register\('\.\/sw\.js'\)/.test(appText)) pass('subpath: service worker registered with relative path');
+else fail('subpath: service worker registration is not relative');
+
 // 3) CDN HEAD checks
 const urls = [
   'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js',
@@ -59,6 +76,7 @@ const urls = [
   'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm/vision_wasm_internal.wasm',
   'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm/vision_wasm_internal.js',
   'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+  'https://cdn.jsdelivr.net/npm/qrcode-generator@2.0.4/dist/qrcode.min.mjs',
 ];
 for (const url of urls) {
   try {

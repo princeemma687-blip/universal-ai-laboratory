@@ -6,6 +6,10 @@
 //      META_MODEL_API_KEY holding the EXISTING shared Muse key value.
 //      Never create a new key; never put the key in code, chat or git.
 //   3. Paste the Worker URL + /copilot into the app's copilot endpoint field.
+//   4. Phone-companion signaling: create the KV namespace once with
+//      `npx wrangler kv namespace create SIGNAL_KV` (or the dashboard KV
+//      page), paste the returned id into worker/wrangler.toml, redeploy.
+//      Until then the /signal routes return 503; /copilot is unaffected.
 // Verify the secret is listed (name only) after saving. The app falls back
 // to its local tutor whenever this Worker is unconfigured or unreachable.
 //
@@ -65,6 +69,7 @@ const SYSTEM_PROMPT = [
   '- Use ONLY numbers present in the snapshot. Never invent a concentration, titre or pH.',
   '- Never grade, score, or reveal any hidden true value; the deterministic rubric grades.',
   '- Guide technique: rinsing, funnel/bubble, drop-by-drop near the endpoint, swirling, meniscus reading, concordant titres, calculation steps.',
+  '- Concordant titres in this app agree within 0.10 cm3 of each other; average only concordant titres. State this 0.10 cm3 rule when asked about concordance.',
   '- If the snapshot shows a mistake, explain its consequence kindly and how to correct it next aliquot.',
   '- Virtual-only laboratory: never give instructions for real-world dangerous experiments.',
 ].join('\n');
@@ -84,12 +89,165 @@ function json(body, status = 200) {
   });
 }
 
+// --- Phone-companion WebRTC signaling (KV-backed, short-lived) ---
+//
+// Routes (pairing code = 6 chars, unambiguous alphabet, 10-minute TTL):
+//   POST /signal/:code/offer        GET /signal/:code/offer
+//   POST /signal/:code/answer       GET /signal/:code/answer
+//   POST /signal/:code/ice/:role    GET /signal/:code/ice/:role
+//   (role: host = phone camera, guest = laptop)
+// The laptop shows a QR + code; the phone opens companion.html, posts its
+// offer, and the two exchange SDP/ICE through these routes. Video itself
+// flows peer-to-peer over WebRTC and never touches this Worker. Requires
+// the SIGNAL_KV KV binding; without it the signal routes return 503 and
+// /copilot is unaffected.
+
+export const SIGNAL_TTL_SECONDS = 600;
+export const SIGNAL_ICE_CAP = 50;
+export const PAIRING_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const SIGNAL_ROLES = ['host', 'guest'];
+const MAX_SDP_CHARS = 65536;
+const MAX_CANDIDATE_CHARS = 2048;
+
+export function isValidPairingCode(code) {
+  if (typeof code !== 'string' || code.length !== 6) return false;
+  for (const ch of code) if (!PAIRING_CODE_ALPHABET.includes(ch)) return false;
+  return true;
+}
+
+function signalCorsHeaders() {
+  return {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+  };
+}
+
+function signalJson(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json', ...signalCorsHeaders() },
+  });
+}
+
+async function readJsonBody(request) {
+  try {
+    return await request.json();
+  } catch {
+    return null;
+  }
+}
+
+async function kvGetJson(kv, key) {
+  const raw = await kv.get(key);
+  if (raw == null) return null;
+  if (typeof raw === 'object') return raw;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+// Handler factory: inject any KV-like store ({ get, put }) so Node tests
+// can use a Map mock. Returns a Response for /signal/* routes and null
+// for anything else (the caller falls through to the copilot route).
+export function createSignalHandler(kv, { now = () => new Date().toISOString() } = {}) {
+  return async function handleSignal(request) {
+    const url = new URL(request.url);
+    const parts = url.pathname.split('/').filter(Boolean);
+    if (parts[0] !== 'signal') return null;
+    if (request.method === 'OPTIONS') return new Response(null, { headers: signalCorsHeaders() });
+
+    if (!kv || typeof kv.get !== 'function' || typeof kv.put !== 'function') {
+      return signalJson({ error: 'SIGNAL_KV binding is not configured on this Worker' }, 503);
+    }
+
+    const code = parts[1] ?? '';
+    if (!isValidPairingCode(code)) {
+      return signalJson({ error: 'Pairing code must be exactly 6 characters from the unambiguous alphabet (A-Z, 2-9, no 0/O/1/I)' }, 400);
+    }
+    const kind = parts[2] ?? '';
+
+    try {
+      if (kind === 'offer' || kind === 'answer') {
+        if (parts.length !== 3) return signalJson({ error: 'Unknown signal route' }, 404);
+        const key = `signal:${code}:${kind}`;
+        if (request.method === 'POST') {
+          const body = await readJsonBody(request);
+          if (!body || typeof body.sdp !== 'string' || !body.sdp.trim()) {
+            return signalJson({ error: `POST /signal/:code/${kind} requires a JSON body with a non-empty "sdp" string` }, 400);
+          }
+          if (body.sdp.length > MAX_SDP_CHARS) return signalJson({ error: 'SDP payload too large' }, 413);
+          if (body.type != null && body.type !== kind) {
+            return signalJson({ error: `"type" must be "${kind}" for this route` }, 400);
+          }
+          const stored = { sdp: body.sdp, type: kind, createdAt: now() };
+          await kv.put(key, JSON.stringify(stored), { expirationTtl: SIGNAL_TTL_SECONDS });
+          return signalJson({ ok: true, code, kind }, 201);
+        }
+        if (request.method === 'GET') {
+          const stored = await kvGetJson(kv, key);
+          if (!stored) return signalJson({ error: `No ${kind} stored for this pairing code (it may have expired)` }, 404);
+          return signalJson(stored);
+        }
+        return signalJson({ error: 'Method not allowed' }, 405);
+      }
+
+      if (kind === 'ice') {
+        if (parts.length !== 4) return signalJson({ error: 'Unknown signal route' }, 404);
+        const role = parts[3] ?? '';
+        if (!SIGNAL_ROLES.includes(role)) {
+          return signalJson({ error: 'ICE role must be "host" or "guest"' }, 400);
+        }
+        const key = `signal:${code}:ice:${role}`;
+        if (request.method === 'POST') {
+          const body = await readJsonBody(request);
+          const candidate = typeof body?.candidate === 'string' ? body.candidate : '';
+          if (!candidate) {
+            return signalJson({ error: 'POST /signal/:code/ice/:role requires a JSON body with a non-empty "candidate" string' }, 400);
+          }
+          if (candidate.length > MAX_CANDIDATE_CHARS) return signalJson({ error: 'ICE candidate payload too large' }, 413);
+          const existing = await kvGetJson(kv, key);
+          const list = Array.isArray(existing?.candidates) ? existing.candidates : [];
+          if (list.length >= SIGNAL_ICE_CAP) {
+            return signalJson({ ok: true, code, role, count: list.length, capped: true });
+          }
+          list.push({
+            candidate,
+            sdpMid: body.sdpMid ?? null,
+            sdpMLineIndex: body.sdpMLineIndex ?? null,
+            usernameFragment: body.usernameFragment ?? null,
+            createdAt: now(),
+          });
+          await kv.put(key, JSON.stringify({ candidates: list }), { expirationTtl: SIGNAL_TTL_SECONDS });
+          return signalJson({ ok: true, code, role, count: list.length });
+        }
+        if (request.method === 'GET') {
+          const stored = await kvGetJson(kv, key);
+          if (!stored || !Array.isArray(stored.candidates)) {
+            return signalJson({ error: 'No ICE candidates stored for this pairing code and role (they may have expired)' }, 404);
+          }
+          return signalJson({ candidates: stored.candidates });
+        }
+        return signalJson({ error: 'Method not allowed' }, 405);
+      }
+
+      return signalJson({ error: 'Unknown signal route' }, 404);
+    } catch {
+      return signalJson({ error: 'Signal store error' }, 500);
+    }
+  };
+}
+
 export default {
   async fetch(request, env) {
+    const signalResponse = await createSignalHandler(env?.SIGNAL_KV)(request);
+    if (signalResponse) return signalResponse;
     if (request.method === 'OPTIONS') return new Response(null, { headers: corsHeaders() });
     const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname === '/') {
-      return json({ ok: true, service: 'universal-lab-ai', route: 'POST /copilot' });
+      return json({ ok: true, service: 'universal-lab-ai', route: 'POST /copilot', signal: 'GET|POST /signal/:code/offer|answer|ice/:role' });
     }
     if (request.method !== 'POST' || url.pathname !== '/copilot') {
       return json({ error: 'POST /copilot only' }, 404);

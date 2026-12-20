@@ -5,7 +5,13 @@
 
 import { createBenchController, PRESETS, PROCEDURE_STEPS, drawBench } from './bench.js';
 import { SUBSTANCES, INDICATORS, SAFETY_REFUSAL } from './engine.js';
-import { createGestureRecognizer } from './gestures.js';
+import { createGestureRecognizer, gestureOptionsForSensitivity } from './gestures.js';
+import {
+  RUBRIC_DIMENSIONS, defaultRubricWeights, validateRubricWeights, applyRubricWeights,
+  mapBenchRubricToDimensions, createAssignment, parseAssignmentCode,
+  importStudentSessions, scoreReflection, classificationLabels,
+} from './teacher.js';
+import { VOICE_COMMANDS, parseVoiceCommand, createVoiceControl } from './voice.js';
 import { parseQuestion, buildSessionInput } from './parser.js';
 import { buildStateSnapshot, askCopilot, fallbackHint, DEFAULT_COPILOT_ENDPOINT } from './copilot.js';
 import {
@@ -34,6 +40,50 @@ let lastVideoTime = -1;
 let handFrames = 0;
 let handFps = 0;
 let handFpsStart = performance.now();
+let streamTimer = null;
+let sessionStartMs = null;
+let sessionTimerId = null;
+let lastTitreCount = 0;
+let endpointWasReached = false;
+let reflectionScore = null;
+let currentWeights = defaultRubricWeights();
+let sparkHistory = [];
+let handTrail = [];
+let pinchRipples = [];
+let recording = null;
+let voiceControl = null;
+let companionSession = null;
+let fusionState = null;
+let activeSources = [];
+const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+
+const SESSION_KEY = 'ual-session-v1';
+const UI_KEY = 'ual-ui-v1';
+
+function saveSession() {
+  try {
+    localStorage.setItem(SESSION_KEY, JSON.stringify({
+      bench: controller.snapshot(),
+      endpoint: $('copilot-endpoint')?.value ?? '',
+      sensitivity: $('sensitivity-range')?.value ?? '1',
+      savedAt: Date.now(),
+    }));
+  } catch { /* storage unavailable: session simply will not persist */ }
+}
+
+function loadUiPrefs() {
+  try { return JSON.parse(localStorage.getItem(UI_KEY) ?? '{}'); } catch { return {}; }
+}
+function saveUiPrefs(patch) {
+  try { localStorage.setItem(UI_KEY, JSON.stringify({ ...loadUiPrefs(), ...patch })); } catch { /* ignore */ }
+}
+
+function setLed(id, cls) {
+  const el = $(id);
+  if (!el) return;
+  el.classList.remove('on', 'warn', 'endpoint-on');
+  if (cls) el.classList.add(cls);
+}
 
 function setText(id, text) { const el = $(id); if (el) el.textContent = text; }
 
@@ -147,11 +197,38 @@ function renderTimeline(vm) {
   void mistakeCodes;
 }
 
+function countUp(el, target, suffix = '%') {
+  if (!el) return;
+  if (reducedMotion) { el.textContent = `${target}${suffix}`; return; }
+  const start = performance.now();
+  const step = (now) => {
+    const p = Math.min(1, (now - start) / 700);
+    el.textContent = `${Math.round(target * (1 - (1 - p) ** 3))}${suffix}`;
+    if (p < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+function renderWeightedRubric(res) {
+  const host = $('weighted-rubric-list');
+  if (!host) return;
+  const mapped = mapBenchRubricToDimensions({ ...res, mistakes: controller.viewModel().mistakes }, { reflectionScore });
+  const weighted = applyRubricWeights(mapped.dimensionScores, currentWeights);
+  if (!weighted.ok) { host.innerHTML = `<p class="note">${(weighted.errors ?? []).join(' ')}</p>`; return weighted; }
+  host.innerHTML = weighted.breakdown.map((r) => `
+    <div class="rubric-row">
+      <div class="rubric-head"><span>${r.label}</span><strong>${r.excluded ? 'excluded' : `${Math.round(r.score * 100)}% × ${r.effectiveWeight.toFixed(2)}`}</strong></div>
+      <div class="rubric-bar"><div style="width:${r.excluded ? 0 : Math.round(r.score * 100)}%"></div></div>
+      <p>${r.excluded ? 'No score yet for this dimension — excluded and weights re-normalized.' : `Weighted contribution ${r.contributionPercent.toFixed(1)} points.`}</p>
+    </div>`).join('') + `<p class="note">Blueprint weighted total: <strong>${weighted.totalPercent}%</strong> (bench rubric above remains the primary grade).</p>`;
+  return weighted;
+}
+
 function renderResults(res) {
   const card = $('results-card');
   if (!card) return;
   card.hidden = false;
-  setText('results-total', `${res.totalPercent}%`);
+  countUp($('results-total'), res.totalPercent);
   setText('results-grade', res.grade);
   const rubric = $('rubric-list');
   if (rubric) {
@@ -164,6 +241,7 @@ function renderResults(res) {
   }
   const walk = $('walkthrough-list');
   if (walk) walk.innerHTML = res.walkthrough.map((line) => `<li>${line}</li>`).join('');
+  renderWeightedRubric(res);
 }
 
 function render() {
@@ -189,8 +267,10 @@ function render() {
   if (tbody) {
     tbody.innerHTML = vm.recordedTitres.map((t, i) => {
       const concordant = vm.concordance.concordant.includes(t);
-      return `<tr class="${concordant ? 'concordant' : ''}"><td>${i + 1}</td><td>${t.toFixed(2)}</td><td>${concordant ? 'concordant' : '—'}</td></tr>`;
+      const isNew = i >= lastTitreCount && vm.recordedTitres.length > lastTitreCount;
+      return `<tr class="${concordant ? 'concordant' : ''}${isNew ? ' titre-new' : ''}"><td>${i + 1}</td><td>${t.toFixed(2)}</td><td>${concordant ? 'concordant' : '—'}</td></tr>`;
     }).join('');
+    lastTitreCount = vm.recordedTitres.length;
   }
   setText('notebook-average', vm.concordance.average == null ? '—' : `${vm.concordance.average.toFixed(2)} cm3`);
   setText('notebook-result', vm.calculated ? `${vm.calculated.molDm3} mol/dm3 (${vm.calculated.gDm3} g/dm3)` : '—');
@@ -200,7 +280,59 @@ function render() {
     el.classList.toggle('done', vm.completedSteps.includes(id));
     el.classList.toggle('current', vm.currentStep === id);
   });
+  const fill = $('step-progress-fill');
+  if (fill) fill.style.width = `${(vm.completedSteps.length / PROCEDURE_STEPS.length) * 100}%`;
+
+  // Endpoint celebration + LED, once per aliquot crossing.
+  if (vm.state.endpointReached && !endpointWasReached) {
+    const benchEl = $('bench');
+    if (benchEl && !reducedMotion) {
+      benchEl.classList.remove('endpoint-celebrate');
+      void benchEl.offsetWidth;
+      benchEl.classList.add('endpoint-celebrate');
+    }
+  }
+  endpointWasReached = vm.state.endpointReached;
+  setLed('led-endpoint', vm.state.endpointReached ? 'endpoint-on' : null);
+
+  // Session timer starts on first bench action.
+  if (sessionStartMs == null && vm.timeline.length > 1) {
+    sessionStartMs = Date.now();
+    sessionTimerId = setInterval(() => {
+      const s = Math.floor((Date.now() - sessionStartMs) / 1000);
+      setText('session-timer', `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`);
+    }, 1000);
+  }
+
+  // Sparkline history (volume + pH), capped.
+  const lastSpark = sparkHistory[sparkHistory.length - 1];
+  if (!lastSpark || lastSpark.v !== vm.state.volumeAddedCm3) {
+    sparkHistory.push({ v: vm.state.volumeAddedCm3, pH: vm.state.pH });
+    if (sparkHistory.length > 240) sparkHistory.shift();
+    drawSparkline();
+  }
   return vm;
+}
+
+function drawSparkline() {
+  const canvas = $('spark-canvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width; const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = '#0d1f38'; ctx.fillRect(0, 0, w, h);
+  if (sparkHistory.length < 2) { ctx.fillStyle = '#9db8d2'; ctx.font = '11px sans-serif'; ctx.fillText('Add titrant to see the live trace', 8, 16); return; }
+  const maxV = Math.max(10, ...sparkHistory.map((p) => p.v));
+  const x = (i) => 6 + (i / (sparkHistory.length - 1)) * (w - 12);
+  ctx.strokeStyle = '#39c2d7'; ctx.lineWidth = 2; ctx.beginPath();
+  sparkHistory.forEach((p, i) => { const y = h - 6 - (p.v / maxV) * (h - 16); if (i === 0) ctx.moveTo(x(i), y); else ctx.lineTo(x(i), y); });
+  ctx.stroke();
+  if (sparkHistory.some((p) => p.pH != null)) {
+    ctx.strokeStyle = '#ffd166'; ctx.beginPath();
+    let started = false;
+    sparkHistory.forEach((p, i) => { if (p.pH == null) return; const y = h - 6 - (p.pH / 14) * (h - 16); if (!started) { ctx.moveTo(x(i), y); started = true; } else ctx.lineTo(x(i), y); });
+    ctx.stroke();
+  }
 }
 
 function afterAction(result) {
@@ -209,6 +341,7 @@ function afterAction(result) {
   if (result?.interventions) interventions.push(...result.interventions);
   interventions.filter(Boolean).forEach(showIntervention);
   render();
+  saveSession();
   return result;
 }
 
@@ -220,6 +353,9 @@ function fillSubstanceSelects() {
     const el = $(id);
     if (el) el.innerHTML = options;
   }
+  // Sensible supported defaults so the builder/teacher form works first tap.
+  const cfA = $('cf-analyte'); if (cfA) cfA.value = 'ethanoicAcid';
+  const cfT = $('cf-titrant'); if (cfT) cfT.value = 'sodiumHydroxide';
   const ind = $('cf-indicator');
   if (ind) ind.innerHTML = Object.values(INDICATORS).map((i) => `<option value="${i.id}">${i.name}</option>`).join('');
   const benchInd = $('indicator-select');
@@ -231,6 +367,12 @@ function showConfirmation(parsed, sourceText = '') {
   const panel = $('confirm-panel');
   if (!panel) return;
   panel.hidden = false;
+  const labels = classificationLabels(parsed);
+  const labelHost = $('confirm-labels');
+  if (labelHost) {
+    labelHost.innerHTML = [labels.family, labels.aim, ...(labels.techniqueTags ?? [])]
+      .filter(Boolean).map((t) => `<span class="chip-label">${t}</span>`).join('');
+  }
   const lines = $('confirm-lines');
   if (lines) lines.innerHTML = (parsed.interpretation ?? []).map((l) => `<li>${l}</li>`).join('');
   const assumptions = $('confirm-assumptions');
@@ -281,7 +423,9 @@ function buildFromParsed() {
     : 'Bench assembled in practice mode (hidden value generated for this question; a teacher can override it in the form).');
   const indSel = $('indicator-select');
   if (indSel) indSel.value = input.indicator;
+  lastTitreCount = 0; endpointWasReached = false; sparkHistory = []; reflectionScore = null;
   render();
+  saveSession();
 }
 
 // --- Copilot ---
@@ -290,8 +434,10 @@ async function copilotAsk(useQuestion) {
   const snapshot = buildStateSnapshot(vm, { currentStep: vm.currentStep, mistakes: vm.mistakes, technique: vm.technique });
   const question = useQuestion ? ($('copilot-question')?.value ?? '') : '';
   const endpoint = $('copilot-endpoint')?.value?.trim() || DEFAULT_COPILOT_ENDPOINT;
-  setText('copilot-answer', 'Thinking…');
+  const answerEl = $('copilot-answer');
+  if (answerEl) { answerEl.textContent = 'Thinking'; answerEl.classList.add('typing-dots'); }
   const result = await askCopilot({ endpoint, snapshot, question });
+  if (answerEl) answerEl.classList.remove('typing-dots');
   setText('copilot-answer', result.answer);
   setText('copilot-source', result.source === 'worker'
     ? 'Answered by the Muse copilot Worker from the session snapshot. The deterministic rubric still grades.'
@@ -310,22 +456,73 @@ async function refreshCameras() {
     : '<option value="">Default camera</option>';
 }
 
-async function startHandTracking() {
-  const video = $('camera-video');
-  if (!video) return;
-  try {
-    setText('hand-status', 'Starting camera…');
-    const { stream, settings } = await startCamera(video, $('camera-select')?.value || undefined);
+async function ensureLandmarker() {
+  if (landmarker) return landmarker;
+  setText('hand-status', 'Loading MediaPipe Hand Landmarker (first load ~18 MB total runtime, then cached)…');
+  landmarker = await loadHandLandmarker();
+  return landmarker;
+}
+
+function makeRecognizer() {
+  return createGestureRecognizer(gestureOptionsForSensitivity(Number($('sensitivity-range')?.value ?? 1)));
+}
+
+async function buildSources(mode) {
+  const primary = $('camera-video');
+  const secondary = $('camera-video-2');
+  const sources = [];
+  const addDevice = async (videoEl, id) => {
+    const { stream, settings } = await startCamera(videoEl, $('camera-select')?.value || undefined);
     cameraStream = stream;
     setText('cam-settings', `${settings.width ?? '?'}×${settings.height ?? '?'} @ ${settings.frameRate ?? '?'} fps (negotiated)`);
     await refreshCameras();
-    setText('hand-status', 'Loading MediaPipe Hand Landmarker (first load ~18 MB total runtime, then cached)…');
-    landmarker = await loadHandLandmarker();
-    recognizer = createGestureRecognizer({ pinchThreshold: 0.045 / Number($('sensitivity-range')?.value ?? 1) });
+    sources.push({ id, video: videoEl, kind: 'device', lastTime: -1 });
+  };
+  const addFile = async (videoEl, id) => {
+    const file = $('video-file-input')?.files?.[0];
+    if (!file) throw new Error('Choose a hand video file first');
+    videoEl.srcObject = null;
+    videoEl.src = URL.createObjectURL(file);
+    videoEl.loop = true;
+    await videoEl.play();
+    setText('cam-settings', `video file ${videoEl.videoWidth}×${videoEl.videoHeight}`);
+    sources.push({ id, video: videoEl, kind: 'file', lastTime: -1 });
+  };
+  const addCompanion = async (videoEl, id) => {
+    if (!companionSession?.stream) throw new Error('Phone not connected yet — start pairing and join from the phone first');
+    videoEl.srcObject = companionSession.stream;
+    await videoEl.play();
+    sources.push({ id, video: videoEl, kind: 'companion', lastTime: -1 });
+  };
+
+  if (mode === 'device') await addDevice(primary, 'primary');
+  else if (mode === 'file') await addFile(primary, 'primary');
+  else if (mode === 'companion') await addCompanion(primary, 'primary');
+  else if (mode === 'fusion') {
+    await addDevice(primary, 'primary');
+    secondary.hidden = false;
+    if (($('fusion-source')?.value ?? 'file') === 'file') await addFile(secondary, 'secondary');
+    else await addCompanion(secondary, 'secondary');
+    const fusion = await import('./fusion.js');
+    fusionState = fusion.createFusionState({ switchMargin: 0.05 });
+  }
+  return sources;
+}
+
+async function startHandTracking() {
+  try {
+    const mode = $('source-mode')?.value ?? 'device';
+    setText('hand-status', mode === 'device' ? 'Starting camera…' : 'Starting tracking source…');
+    activeSources = await buildSources(mode);
+    await ensureLandmarker();
+    recognizer = makeRecognizer();
+    handTrail = []; pinchRipples = [];
     handLoopRunning = true;
-    setText('hand-status', 'Hand-tracking live. Pinch to grab the flask, circle to swirl, tilt to pour, point to select. Touch always works too.');
+    setLed('led-camera', 'on');
+    setText('hand-status', `Hand-tracking live (${mode} source). Pinch to grab the flask, circle to swirl, tilt to pour, point to select. Touch always works too.`);
     handLoop();
   } catch (err) {
+    setLed('led-camera', 'warn');
     setText('hand-status', `Hand-tracking unavailable (${err.message}). Touch controls remain fully available.`);
   }
 }
@@ -334,24 +531,52 @@ function stopHandTracking() {
   handLoopRunning = false;
   cameraStream?.getTracks().forEach((t) => t.stop());
   cameraStream = null;
+  for (const s of activeSources) { try { s.video.pause(); } catch { /* ignore */ } }
+  activeSources = [];
   interaction = { grabbed: false, flaskTarget: null, tiltDeg: 0, swirling: false, selected: interaction.selected };
+  setLed('led-camera', null); setLed('led-hand', null);
   setText('hand-status', 'Hand-tracking stopped. Touch controls active.');
   render();
 }
 
 function handLoop() {
   if (!handLoopRunning || !landmarker) return;
-  const video = $('camera-video');
   const ghost = $('ghost-canvas');
   const now = performance.now();
-  if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
-    lastVideoTime = video.currentTime;
-    const result = landmarker.detectForVideo(video, now);
-    const landmarks = result?.landmarks?.[0] ?? null;
-    const handedness = result?.handedness?.[0]?.[0]?.score ?? null;
-    smoothedLandmarks = landmarks ? smoothLandmarks(smoothedLandmarks, landmarks, 0.45) : null;
-    const g = recognizer.update(smoothedLandmarks, now);
-    for (const event of g.events) controller.handEvent(event);
+  const detections = [];
+  let anyFrame = false;
+  for (const source of activeSources) {
+    const video = source.video;
+    if (video.readyState >= 2 && video.currentTime !== source.lastTime) {
+      source.lastTime = video.currentTime;
+      anyFrame = true;
+      const result = landmarker.detectForVideo(video, now);
+      const landmarks = result?.landmarks?.[0] ?? null;
+      const handedness = result?.handedness?.[0]?.[0]?.score ?? null;
+      const conf = trackingConfidence(landmarks, handedness);
+      detections.push({ id: source.id, landmarks, confidence: conf.score, handedness, timestampMs: now });
+    }
+  }
+  if (anyFrame) {
+    let fused = detections[0] ?? { landmarks: null, confidence: 0 };
+    if (activeSources.length > 1 && fusionState) {
+      fused = fusionState.update(detections, { nowMs: now, maxAgeMs: 300 });
+      setText('fusion-status', fused.sourceId
+        ? `Fusion: using ${fused.sourceId} hand (confidence ${fused.confidence.toFixed(2)}, switches ${fused.switchCount})`
+        : 'Fusion: no hand in either source');
+    }
+    const g = recognizer.update(fused.landmarks, now, fused.confidence);
+    smoothedLandmarks = g.landmarks;
+    for (const event of g.events) {
+      controller.handEvent(event);
+      if (event.type === 'pinch_start' && g.handCenter) pinchRipples.push({ at: g.handCenter, atMs: now });
+      if (event.type === 'flask_swirled') bench3d?.pulseSwirl();
+    }
+    pinchRipples = pinchRipples.filter((r) => now - r.atMs < 650);
+    if (g.landmarks) {
+      handTrail.push({ x: g.landmarks[8].x, y: g.landmarks[8].y });
+      if (handTrail.length > 18) handTrail.shift();
+    } else handTrail = [];
     const mapped = g.handCenter ? mapToBench(g.handCenter, calibration) : null;
     interaction = {
       grabbed: g.grabbed,
@@ -370,13 +595,16 @@ function handLoop() {
       calibrationSamples.push(g.handCenter);
       setText('calibration-status', `Calibrating… sweep your hand to the corners (${calibrationSamples.length} samples). Tap Finish calibration when done.`);
     }
-    if (ghost) drawGhostHand(ghost.getContext('2d'), smoothedLandmarks, ghost.width, ghost.height, { grabbed: g.grabbed });
-    const conf = trackingConfidence(smoothedLandmarks, handedness);
+    if (ghost) drawGhostHand(ghost.getContext('2d'), smoothedLandmarks, ghost.width, ghost.height, { grabbed: g.grabbed, trail: handTrail, ripples: pinchRipples, nowMs: now });
+    const conf = trackingConfidence(smoothedLandmarks, fused.handedness ?? null);
     setText('cam-confidence', `${conf.label} (${conf.score})`);
+    setLed('led-hand', g.landmarks ? (conf.score >= 0.55 ? 'on' : 'warn') : null);
     setText('gesture-status', `Gesture: ${g.gesture}${g.grabbed ? ' · flask grabbed' : ''}${g.pouring ? ' · pouring' : ''} · swirls: ${g.swirlRotations}`);
-    const luma = measureMeanLuma(video, $('luma-canvas'));
-    const lighting = estimateLighting(luma);
-    setText('cam-lighting', lighting.message);
+    const primaryVideo = activeSources[0]?.video;
+    if (primaryVideo) {
+      const luma = measureMeanLuma(primaryVideo, $('luma-canvas'));
+      setText('cam-lighting', estimateLighting(luma).message);
+    }
     handFrames += 1;
     if (now - handFpsStart >= 1000) {
       handFps = handFrames;
@@ -387,6 +615,370 @@ function handLoop() {
     render();
   }
   requestAnimationFrame(handLoop);
+}
+
+// Phone companion (laptop side): pairing code + QR + guest peer session.
+async function startCompanionPairing() {
+  const status = (m) => setText('companion-status', m);
+  try {
+    const signaling = await import('./signaling.js');
+    const code = signaling.generatePairingCode();
+    setText('companion-code', code);
+    const url = signaling.companionUrlFor(location.href, code);
+    setText('companion-url', url);
+    const qr = await import('./qr.js');
+    await qr.renderPairingQr($('companion-qr'), url, { code });
+    const client = signaling.createSignalingClient({ code });
+    companionSession = { code, stream: null, session: null };
+    const session = signaling.createPeerSession({
+      role: 'guest', signaling: client,
+      onRemoteStream: (stream) => {
+        companionSession.stream = stream;
+        status('Phone camera connected. Press Start hand-tracking to use it.');
+        setLed('led-camera', 'on');
+      },
+      onStateChange: (state) => status(`Phone link: ${state}`),
+    });
+    companionSession.session = session;
+    status('Waiting for the phone to join with this code (10-minute window)…');
+    await session.start();
+  } catch (err) {
+    status(`Pairing failed: ${err.message}. Check the phone and laptop are online, then retry. Touch and video-file sources still work.`);
+  }
+}
+
+// --- Techie UI: layouts, screens, micro-interactions, instruments ---
+function applyLayout(layout) {
+  document.body.dataset.layout = layout;
+  document.querySelectorAll('[data-layout-btn]').forEach((b) => b.classList.toggle('active', b.dataset.layoutBtn === layout));
+  saveUiPrefs({ layout });
+}
+function applyScreen(screen) {
+  document.body.dataset.screen = screen;
+  document.querySelectorAll('[data-screen-btn]').forEach((b) => b.classList.toggle('active', b.dataset.screenBtn === screen));
+  saveUiPrefs({ screen });
+  const target = { studio: 'left-rail', workbench: 'bench', camera: 'right-rail', notebook: 'notebook', teacher: 'teacher', results: 'notebook' }[screen];
+  if (target && globalThis.innerWidth <= 1100) $(target)?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
+  if (screen === 'results') $('results-card')?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'center' });
+}
+
+function toggleStream() {
+  if (streamTimer) {
+    clearInterval(streamTimer); streamTimer = null;
+    $('btn-stream')?.classList.remove('streaming');
+    $('dock-stream')?.classList.remove('streaming');
+    return false;
+  }
+  streamTimer = setInterval(() => {
+    afterAction(controller.streamTick());
+    if (controller.viewModel().state.endpointReached) toggleStream();
+  }, 260);
+  $('btn-stream')?.classList.add('streaming');
+  $('dock-stream')?.classList.add('streaming');
+  return true;
+}
+
+function evaluateCalc(expr) {
+  // Safe arithmetic parser: numbers, + - * / ( ), log10(), sqrt(), ^ . No eval.
+  const tokens = String(expr).toLowerCase().replace(/log10/g, 'log').match(/\d*\.?\d+(?:e[+-]?\d+)?|[a-z]+|[+\-*/()^]/g);
+  if (!tokens) throw new Error('Enter an expression like 0.1*21.25/25');
+  let pos = 0;
+  const peek = () => tokens[pos];
+  function parseExpr() {
+    let v = parseTerm();
+    while (peek() === '+' || peek() === '-') { const op = tokens[pos++]; const r = parseTerm(); v = op === '+' ? v + r : v - r; }
+    return v;
+  }
+  function parseTerm() {
+    let v = parseFactor();
+    while (peek() === '*' || peek() === '/') { const op = tokens[pos++]; const r = parseFactor(); v = op === '*' ? v * r : v / r; }
+    return v;
+  }
+  function parseFactor() {
+    let v = parseUnary();
+    while (peek() === '^') { pos += 1; v = v ** parseUnary(); }
+    return v;
+  }
+  function parseUnary() {
+    if (peek() === '-') { pos += 1; return -parseUnary(); }
+    if (peek() === '+') { pos += 1; return parseUnary(); }
+    return parseAtom();
+  }
+  function parseAtom() {
+    const t = tokens[pos++];
+    if (t === '(') { const v = parseExpr(); if (tokens[pos++] !== ')') throw new Error('Missing closing bracket'); return v; }
+    if (t === 'log') { if (tokens[pos++] !== '(') throw new Error('log10 needs brackets'); const v = parseExpr(); if (tokens[pos++] !== ')') throw new Error('Missing closing bracket'); return Math.log10(v); }
+    if (t === 'sqrt') { if (tokens[pos++] !== '(') throw new Error('sqrt needs brackets'); const v = parseExpr(); if (tokens[pos++] !== ')') throw new Error('Missing closing bracket'); return Math.sqrt(v); }
+    const n = Number(t);
+    if (!Number.isFinite(n)) throw new Error(`Cannot read "${t}"`);
+    return n;
+  }
+  const value = parseExpr();
+  if (pos !== tokens.length) throw new Error('Unexpected extra input');
+  if (!Number.isFinite(value)) throw new Error('Result is not a finite number');
+  return value;
+}
+
+function renderIndicatorChart() {
+  const body = $('indicator-chart-body');
+  if (!body) return;
+  body.innerHTML = Object.values(INDICATORS).map((i) => `
+    <tr><td>${i.name}</td><td>${i.transition ? `${i.transition[0]}–${i.transition[1]}` : 'redox / self'}</td>
+    <td>${i.acidColour ? `${i.acidColour} → ${i.alkalineColour}` : (i.note ? 'see note' : '—')}</td></tr>`).join('');
+}
+
+function startRecording() {
+  const status = (m) => setText('record-status', m);
+  const sourceCanvas = (use3D && bench3d?.canvas) ? bench3d.canvas : $('bench-canvas');
+  if (!sourceCanvas?.captureStream || typeof MediaRecorder === 'undefined') {
+    status('Recording is not supported in this browser (MediaRecorder unavailable). Session JSON export still works.');
+    return;
+  }
+  const composite = document.createElement('canvas');
+  composite.width = 760; composite.height = 480;
+  const cctx = composite.getContext('2d');
+  let raf = 0;
+  const drawFrame = () => {
+    cctx.fillStyle = '#0d1f38'; cctx.fillRect(0, 0, composite.width, composite.height);
+    try { cctx.drawImage(sourceCanvas, 0, 0, composite.width, 440); } catch { /* tainted frame skip */ }
+    const vm = controller.viewModel();
+    cctx.fillStyle = '#e8f4ff'; cctx.font = '14px monospace';
+    cctx.fillText(`Universal AI Laboratory · ${vm.state.volumeAddedCm3.toFixed(2)} cm3 · ${vm.state.flaskColour} · titres: ${vm.recordedTitres.join(', ') || '—'}`, 10, 462);
+    raf = requestAnimationFrame(drawFrame);
+  };
+  drawFrame();
+  const stream = composite.captureStream(30);
+  const chunks = [];
+  const mime = ['video/webm;codecs=vp9', 'video/webm'].find((m) => MediaRecorder.isTypeSupported?.(m)) ?? '';
+  const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+  recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  recorder.onstop = () => {
+    cancelAnimationFrame(raf);
+    const blob = new Blob(chunks, { type: 'video/webm' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = 'universal-ai-laboratory-session.webm'; a.click();
+    URL.revokeObjectURL(url);
+    status(`Recording saved (${(blob.size / 1024).toFixed(0)} KB WebM, local only). Export the session JSON too for the full record.`);
+    recording = null;
+    const btn = $('btn-record-session'); if (btn) btn.textContent = '● Start recording';
+  };
+  recorder.start(250);
+  recording = recorder;
+  const btn = $('btn-record-session'); if (btn) btn.textContent = '■ Stop recording';
+  status('Recording… bench view + event overlay, stored only on this device.');
+}
+
+function readWeightsFromForm() {
+  const weights = {};
+  for (const d of RUBRIC_DIMENSIONS) weights[d.id] = Number($(`rubric-weight-${d.id}`)?.value);
+  return weights;
+}
+
+function refreshWeightMessage() {
+  const weights = readWeightsFromForm();
+  const auto = $('rubric-normalize')?.checked ?? true;
+  const v = validateRubricWeights(weights, { autoNormalize: auto });
+  if (v.ok) {
+    currentWeights = v.normalized;
+    setText('rubric-weight-message', `Weights valid${v.notes?.length ? `: ${v.notes.join(' ')}` : ''}. Sum of normalized weights = 1.00.`);
+  } else {
+    setText('rubric-weight-message', `Weights problem: ${v.errors.join(' ')}`);
+  }
+  return v;
+}
+
+function wireExtras() {
+  document.querySelectorAll('[data-layout-btn]').forEach((b) => b.addEventListener('click', () => applyLayout(b.dataset.layoutBtn)));
+  document.querySelectorAll('[data-screen-btn]').forEach((b) => b.addEventListener('click', () => applyScreen(b.dataset.screenBtn)));
+  document.querySelectorAll('[data-collapse]').forEach((b) => b.addEventListener('click', () => {
+    const panel = document.querySelector(`[data-panel-name="${b.dataset.collapse}"]`);
+    panel?.classList.toggle('collapsed');
+    b.textContent = panel?.classList.contains('collapsed') ? '+' : '–';
+  }));
+
+  // Button ripple micro-interaction (delegated).
+  document.addEventListener('pointerdown', (e) => {
+    const btn = e.target.closest?.('button');
+    if (!btn || reducedMotion) return;
+    const rect = btn.getBoundingClientRect();
+    const ripple = document.createElement('span');
+    ripple.className = 'ripple';
+    const size = Math.max(rect.width, rect.height);
+    ripple.style.width = ripple.style.height = `${size}px`;
+    ripple.style.left = `${e.clientX - rect.left}px`;
+    ripple.style.top = `${e.clientY - rect.top}px`;
+    btn.appendChild(ripple);
+    setTimeout(() => ripple.remove(), 500);
+  });
+
+  // Bottom dock mirrors bench controls.
+  $('dock-stream')?.addEventListener('click', () => toggleStream());
+  $('dock-drop')?.addEventListener('click', () => afterAction(controller.drop()));
+  $('dock-swirl')?.addEventListener('click', () => { bench3d?.pulseSwirl(); afterAction(controller.swirl()); });
+  $('dock-record')?.addEventListener('click', () => afterAction(controller.recordTitre()));
+
+  // Keyboard shortcuts (ignored while typing).
+  document.addEventListener('keydown', (e) => {
+    const tag = e.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
+    if (e.code === 'Space') { e.preventDefault(); bench3d?.pulseSwirl(); afterAction(controller.swirl()); }
+    else if (e.key === 'ArrowDown' && e.shiftKey) { e.preventDefault(); toggleStream(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); afterAction(controller.drop()); }
+    else if (e.key === 'Enter') {
+      const vm = controller.viewModel();
+      if (vm.state.volumeAddedCm3 > 0) { e.preventDefault(); afterAction(controller.recordTitre()); }
+    }
+  });
+
+  // Copilot quick-question chips.
+  document.querySelectorAll('[data-chip]').forEach((chip) => chip.addEventListener('click', () => {
+    const input = $('copilot-question');
+    if (input) input.value = chip.dataset.chip;
+    copilotAsk(true);
+  }));
+  $('copilot-endpoint')?.addEventListener('change', saveSession);
+
+  // Instrument dock.
+  $('chk-ph-overlay')?.addEventListener('change', (e) => {
+    const c = $('ph-canvas');
+    if (c) c.style.display = e.target.checked ? '' : 'none';
+    saveUiPrefs({ phOverlay: e.target.checked });
+  });
+  const doCalc = () => {
+    try { setText('calc-result', `= ${evaluateCalc($('calc-expr')?.value ?? '')}`); }
+    catch (err) { setText('calc-result', `Calculator: ${err.message}`); }
+  };
+  $('btn-calc-eval')?.addEventListener('click', doCalc);
+  $('calc-expr')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') doCalc(); });
+  $('btn-record-session')?.addEventListener('click', () => {
+    if (recording) recording.stop();
+    else startRecording();
+  });
+
+  // Reflection scoring feeds the weighted rubric.
+  $('btn-reflection')?.addEventListener('click', () => {
+    const scoredReflection = scoreReflection($('reflection-text')?.value ?? '');
+    reflectionScore = scoredReflection.score;
+    setText('reflection-feedback', `Reflection score ${Math.round(scoredReflection.score * 100)}% (keyword-based, light scoring). ${scoredReflection.feedback}`);
+    if (controller.scored) renderWeightedRubric(controller.results());
+    saveSession();
+  });
+
+  // Teacher studio.
+  RUBRIC_DIMENSIONS.forEach((d) => {
+    const input = $(`rubric-weight-${d.id}`);
+    if (input) { input.value = currentWeights[d.id]; input.addEventListener('input', refreshWeightMessage); }
+  });
+  $('rubric-normalize')?.addEventListener('change', refreshWeightMessage);
+  refreshWeightMessage();
+  $('btn-create-assignment')?.addEventListener('click', () => {
+    const plan = {
+      analyte: $('cf-analyte')?.value, titrant: $('cf-titrant')?.value,
+      titrantConcentration: Number($('cf-conc')?.value), concentrationUnit: $('cf-unit')?.value ?? 'mol/dm3',
+      analyteVolumeCm3: Number($('cf-volume')?.value), indicator: $('cf-indicator')?.value,
+      aim: $('cf-aim')?.value ?? 'determineConcentration',
+    };
+    const truthRaw = $('teacher-true-concentration')?.value;
+    const result = createAssignment({
+      title: $('teacher-title')?.value ?? '', plan, rubricWeights: readWeightsFromForm(),
+      teacherTrueConcentration: truthRaw === '' || truthRaw == null ? null : Number(truthRaw),
+      dueNote: $('teacher-due')?.value ?? '',
+    });
+    if (!result.ok) { setText('assignment-message', `Could not create assignment: ${result.errors.join(' ')}`); return; }
+    const out = $('assignment-code-output');
+    if (out) out.value = result.code;
+    setText('assignment-message', `Assignment "${result.assignment.title}" created. Give students the code below${result.assignment.dueNote ? ` (${result.assignment.dueNote})` : ''}.`);
+  });
+  $('btn-copy-assignment')?.addEventListener('click', async () => {
+    const code = $('assignment-code-output')?.value ?? '';
+    if (!code) { setText('assignment-message', 'Create an assignment code first.'); return; }
+    try { await navigator.clipboard.writeText(code); setText('assignment-message', 'Assignment code copied.'); }
+    catch { $('assignment-code-output')?.select(); setText('assignment-message', 'Code selected — copy it with Ctrl+C.'); }
+  });
+  $('btn-load-assignment')?.addEventListener('click', () => {
+    const parsed = parseAssignmentCode($('assignment-load-input')?.value ?? '');
+    if (!parsed.ok) { setText('assignment-message', `Assignment not loaded: ${parsed.errors.join(' ')}`); return; }
+    const a = parsed.assignment;
+    currentWeights = a.rubricWeights;
+    RUBRIC_DIMENSIONS.forEach((d) => { const i = $(`rubric-weight-${d.id}`); if (i) i.value = a.rubricWeights[d.id]; });
+    refreshWeightMessage();
+    const text = `Determine the concentration of ${SUBSTANCES[a.plan.analyte].name} using ${a.plan.titrantConcentration} ${a.plan.concentrationUnit} ${SUBSTANCES[a.plan.titrant].name}, pipette ${a.plan.analyteVolumeCm3} cm3, indicator ${INDICATORS[a.plan.indicator].name}.`;
+    const parsedQ = parseQuestion(text);
+    if (parsedQ.status === 'confirm') {
+      parsedQ.plan = { ...parsedQ.plan, ...a.plan };
+      showConfirmation(parsedQ, text);
+      const truthInput = $('cf-teacher-truth');
+      if (truthInput && a.teacherTrueConcentration != null) truthInput.value = a.teacherTrueConcentration;
+      setText('assignment-message', `Assignment "${a.title}" loaded${a.dueNote ? ` — ${a.dueNote}` : ''}. Check the interpretation in Practical Studio, then Build bench.`);
+      applyScreen('studio');
+    } else {
+      setText('assignment-message', `Assignment plan could not be assembled: ${parsedQ.explanation ?? parsedQ.status}`);
+    }
+  });
+  $('class-session-files')?.addEventListener('change', async (e) => {
+    const files = [...(e.target.files ?? [])];
+    if (!files.length) return;
+    const texts = await Promise.all(files.map(async (f) => ({ name: f.name, text: await f.text() })));
+    const imported = importStudentSessions(texts.map((t) => t.text));
+    const body = $('class-table-body');
+    if (body) {
+      body.innerHTML = imported.rows.map((r, i) => `<tr><td>${texts[r.index ?? i]?.name ?? `file ${i + 1}`}</td><td>${r.scored ? r.totalPercent : 'unscored'}</td><td>${r.grade ?? '—'}</td><td>${r.dimensionScores?.result != null ? Math.round(r.dimensionScores.result * 100) + '%' : '—'}</td><td>${r.dimensionScores?.procedure != null ? Math.round(r.dimensionScores.procedure * 100) + '%' : '—'}</td></tr>`).join('');
+    }
+    const s = imported.summary;
+    setText('class-summary', `Imported ${s.importedCount}/${s.submittedCount} files (${s.scoredCount} scored). Class mean ${s.classMeanTotal ?? '—'}%, median ${s.classMedianTotal ?? '—'}%. Per-dimension averages: ${Object.entries(s.perDimensionAverages).map(([k, v]) => `${k} ${v == null ? '—' : Math.round(v * 100) + '%'}`).join(' · ')}`);
+    const errList = $('class-errors');
+    if (errList) errList.innerHTML = imported.errors.map((er) => `<li>${texts[er.index]?.name ?? `file ${er.index + 1}`}: ${er.errors.join(' ')}</li>`).join('');
+  });
+
+  // Voice control.
+  setText('voice-commands', VOICE_COMMANDS.map((c) => `"${c.phrases[0]}"`).join(' · '));
+  let voiceOn = false;
+  $('btn-voice')?.addEventListener('click', () => {
+    if (voiceOn && voiceControl) {
+      voiceOn = false;
+      voiceControl.stop();
+      $('btn-voice').textContent = '🎤 Start voice control';
+      setText('voice-status', 'Voice off.');
+      return;
+    }
+    voiceControl = createVoiceControl({
+      onCommand: (parsed) => {
+        setText('voice-status', `Heard: "${parsed.transcript}" → ${parsed.command ?? 'no command matched'}`);
+        if (!parsed.command) return;
+        if (parsed.command === 'drop') afterAction(controller.drop());
+        else if (parsed.command === 'singleDrop') afterAction(controller.singleDrop());
+        else if (parsed.command === 'streamStart') { if (!streamTimer) toggleStream(); }
+        else if (parsed.command === 'streamStop') { if (streamTimer) toggleStream(); }
+        else if (parsed.command === 'swirl') { bench3d?.pulseSwirl(); afterAction(controller.swirl()); }
+        else if (parsed.command === 'recordTitre') afterAction(controller.recordTitre());
+        else if (parsed.command === 'hint') copilotAsk(false);
+        else if (parsed.command === 'reset') afterAction(controller.resetAliquot());
+      },
+      onError: (err) => setText('voice-status', `Voice: ${err.message ?? err}`),
+    });
+    if (!voiceControl.supported) {
+      setText('voice-status', 'Voice control is not supported in this browser (Web Speech API unavailable). Touch and keyboard remain fully available.');
+      $('btn-voice').disabled = true;
+      return;
+    }
+    voiceOn = true;
+    // Recognition is single-utterance; restart while voice mode is on.
+    if (voiceControl.recognition) {
+      voiceControl.recognition.onend = () => { if (voiceOn) { try { voiceControl.recognition.start(); } catch { /* restart race */ } } };
+    }
+    voiceControl.start();
+    setText('voice-status', 'Listening… say a command (the recognized command is shown here so you can verify it).');
+    $('btn-voice').textContent = '🎤 Stop voice control';
+  });
+
+  $('btn-clear-session')?.addEventListener('click', () => {
+    try { localStorage.removeItem(SESSION_KEY); } catch { /* ignore */ }
+    $('restore-banner').hidden = true;
+    controller.loadPreset(PRESETS[1]);
+    sparkHistory = [];
+    render();
+  });
 }
 
 // --- Wiring ---
@@ -402,7 +994,9 @@ function wire() {
         const indSel = $('indicator-select');
         if (indSel) indSel.value = next.indicator;
         $('results-card').hidden = true;
+        lastTitreCount = 0; endpointWasReached = false; sparkHistory = []; reflectionScore = null;
         render();
+        saveSession();
       }
     });
   }
@@ -495,9 +1089,25 @@ function wire() {
 
   $('btn-camera-start')?.addEventListener('click', startHandTracking);
   $('btn-camera-stop')?.addEventListener('click', stopHandTracking);
-  $('sensitivity-range')?.addEventListener('input', (e) => {
-    recognizer = createGestureRecognizer({ pinchThreshold: 0.045 / Number(e.target.value) });
+  $('sensitivity-range')?.addEventListener('input', () => {
+    recognizer = makeRecognizer();
+    saveSession();
   });
+  $('source-mode')?.addEventListener('change', (e) => {
+    const mode = e.target.value;
+    $('file-source-panel').hidden = mode !== 'file' && mode !== 'fusion';
+    $('companion-panel').hidden = mode !== 'companion' && mode !== 'fusion';
+    $('fusion-panel').hidden = mode !== 'fusion';
+    $('camera-video-2').hidden = mode !== 'fusion';
+    saveUiPrefs({ sourceMode: mode });
+  });
+  $('btn-companion-start')?.addEventListener('click', startCompanionPairing);
+  $('btn-companion-join')?.addEventListener('click', () => {
+    const code = $('companion-code')?.textContent?.trim();
+    const target = code && code !== '------' ? `companion.html?companion=${code}` : 'companion.html';
+    location.href = target;
+  });
+  wireExtras();
   $('btn-calibrate')?.addEventListener('click', () => {
     if (!calibrating) {
       calibrating = true;
@@ -521,6 +1131,30 @@ function wire() {
 async function init() {
   fillSubstanceSelects();
   wire();
+  renderIndicatorChart();
+
+  // Restore UI prefs + any saved mid-titration session (device-local).
+  const prefs = loadUiPrefs();
+  if (prefs.layout) applyLayout(prefs.layout);
+  if (prefs.screen) applyScreen(prefs.screen);
+  if (prefs.phOverlay === false) { const c = $('ph-canvas'); if (c) c.style.display = 'none'; const chk = $('chk-ph-overlay'); if (chk) chk.checked = false; }
+  if (prefs.sourceMode) {
+    const sel = $('source-mode');
+    if (sel) { sel.value = prefs.sourceMode; sel.dispatchEvent(new Event('change')); }
+  }
+  try {
+    const saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null');
+    if (saved?.bench) {
+      const res = controller.restore(saved.bench);
+      if (res.ok) {
+        $('restore-banner').hidden = false;
+        if (saved.endpoint) $('copilot-endpoint').value = saved.endpoint;
+        if (saved.sensitivity) $('sensitivity-range').value = saved.sensitivity;
+        lastTitreCount = controller.viewModel().recordedTitres.length;
+      }
+    }
+  } catch { /* corrupted save: fresh session stands */ }
+
   const indSel = $('indicator-select');
   if (indSel) indSel.value = controller.viewModel().plan.indicator;
   render();
@@ -528,6 +1162,13 @@ async function init() {
   const container = $('bench3d-container');
   if (container) {
     bench3d = await initBench3D(container, {
+      reducedMotion,
+      onFlaskDrag: (dragEvent) => {
+        if (dragEvent.phase === 'swirl') afterAction(controller.swirl('drag'));
+        else if (dragEvent.phase === 'move') interaction = { ...interaction, grabbed: true, flaskTarget: { x: dragEvent.x, y: dragEvent.y }, swirling: Math.abs(dragEvent.x) > 0.05 };
+        else if (dragEvent.phase === 'end') interaction = { ...interaction, grabbed: false, flaskTarget: null, swirling: false };
+        render();
+      },
       onSelect: (name) => { interaction.selected = name; setText('gesture-status', name ? `Selected: ${name}` : ''); },
       onError: () => {
         use3D = false;
@@ -548,6 +1189,20 @@ async function init() {
   refreshCameras().catch(() => {});
   setText('copilot-answer', fallbackHint(buildStateSnapshot(controller.viewModel(), { currentStep: controller.viewModel().currentStep }), ''));
   setText('copilot-source', 'Muse copilot route configured. The local tutor answers if the Worker is unreachable.');
+
+  // Copilot route LED: health-check the Worker (local tutor covers failures).
+  try {
+    const endpoint = $('copilot-endpoint')?.value?.trim() || DEFAULT_COPILOT_ENDPOINT;
+    const healthUrl = endpoint.replace(/\/copilot\/?$/, '/');
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4000);
+    const res = await fetch(healthUrl, { signal: ctrl.signal });
+    clearTimeout(timer);
+    setLed('led-copilot', res.ok ? 'on' : 'warn');
+    if (res.ok) setText('copilot-source', 'Muse copilot Worker reachable. The local tutor answers if a call ever fails.');
+  } catch {
+    setLed('led-copilot', 'warn');
+  }
 
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});

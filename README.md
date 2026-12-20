@@ -44,6 +44,22 @@ titration practicals that handle any question within the supported families.
   Muse Spark through a Cloudflare Worker; otherwise a local rule-based
   tutor answers so the demo never fails. The copilot never grades — the
   deterministic rubric does.
+- ✅ Teacher/Author Studio logic (`src/teacher.js`): 8-dimension blueprint
+  rubric with validated weights, assignment codes, class-table import of
+  student session exports, reflection scoring and question classification
+  labels — pure modules, unit-tested, ready for the Studio UI panel.
+- ✅ Voice commands (`src/voice.js`): phrase parser for bench commands
+  (drop, single drop, stream, stop, swirl, record titre, hint, new
+  aliquot) plus a guarded Web Speech helper; touch/hand always remain.
+- ✅ Asset factory (`tools/asset-factory.mjs`): generates
+  `src/assets-manifest.js` (apparatus geometry, labels, licence and
+  provenance) from the bench's real parameters; the 3D bench consumes it.
+- ✅ Phone companion camera (`src/signaling.js`, `src/fusion.js`,
+  `src/qr.js`, `companion.html`): laptops without a camera borrow a phone
+  camera over WebRTC — QR + 6-character pairing code, SDP/ICE exchange
+  through the Worker's `/signal` routes (KV, 10-minute codes), and
+  two-camera confidence fusion with hand-loss fallback. Live two-device
+  proof and the KV deploy are the project owner's next steps.
 - ✅ Offline: service worker caches the app shell and the CDN runtime after
   first load; installable web-app manifest.
 - ⏳ Real-device proof: hand-tracking on Prince's Infinix phone + laptop is
@@ -93,6 +109,40 @@ locally in the browser and never uploaded.
    Every hand action has a touch equivalent, so the practical always works
    without a camera.
 
+## Phone companion (laptop without camera)
+
+Laptops without a camera can borrow a phone camera over WebRTC:
+
+1. The lab generates a 6-character pairing code (`src/signaling.js`) and
+   shows it as a QR code (`src/qr.js`), with the pairing link and code
+   also shown as text.
+2. Scan the QR with the phone, or open the link and type the code. The
+   phone opens `companion.html`, picks front or back camera, and taps
+   **Start phone camera**.
+3. The phone streams video peer-to-peer to the laptop, where it feeds
+   the same MediaPipe hand-tracking pipeline as a local camera. When two
+   cameras are present, confidence fusion (`src/fusion.js`) drives the
+   bench from the higher-confidence hand each frame and falls back to
+   the other camera when one loses the hand; each camera keeps its own
+   reach-zone calibration.
+
+Pairing codes use an unambiguous alphabet (A–Z, 2–9; never 0/O/1/I) and
+expire after 10 minutes. SDP/ICE exchange goes through the Worker's
+`/signal` routes; video itself never touches the Worker. If the QR
+library CDN is unreachable, the pairing link and code are shown as text
+instead, so pairing still works.
+
+**Deploy pack (project owner's steps, after the copilot Worker deploy):**
+
+- KV binding name: `SIGNAL_KV` (see `worker/wrangler.toml`).
+- Create the namespace once: `npx wrangler kv namespace create SIGNAL_KV`
+  (or Cloudflare dashboard → Workers & Pages → KV → Create namespace),
+  paste the returned id into `worker/wrangler.toml`, and redeploy.
+- Routes: `POST|GET /signal/:code/offer`, `POST|GET /signal/:code/answer`,
+  `POST|GET /signal/:code/ice/:role` (`host` = phone, `guest` = laptop).
+- Without the binding the signal routes return 503 and the copilot is
+  unaffected; the touch fallback always works.
+
 ## How it works
 
 One deterministic engine covers every supported family, so a new question is
@@ -122,6 +172,72 @@ data (UPS-lite JSON — see `examples/ups-lite-ethanoic.json`), not new code:
   "Sorry, I can't help with your request." with zero solver/assembly calls
   (proven by test). Legitimate curriculum chemistry is never blocked for
   mentioning hazardous substances at syllabus level.
+
+## Teacher/Author Studio (`src/teacher.js`)
+
+Pure logic for the teacher workflow (the Studio panel UI wires these
+functions to form fields; no DOM lives in the module):
+
+- **8-dimension rubric** — preparation, procedure, interaction,
+  measurement, reasoning, safety, result, reflection. Teachers set a
+  weight per dimension (0–1, summing to 1; an auto-normalize option
+  rescales a near-miss sum and says so). A dimension with no score (for
+  example no reflection written) is excluded and the remaining weights
+  re-normalize — it is never silently scored 0.
+- **Bench → blueprint mapping**: preparation ← indicator choice;
+  procedure ← procedure; interaction ← technique (swirl/overshoot/reading);
+  measurement ← mean(titre, concordance); reasoning ← calculation;
+  safety ← 1 − 0.2 per recorded mistake; result ← accuracy;
+  reflection ← reflection score (excluded until one exists).
+- **Assignments**: `createAssignment` validates the plan against the
+  engine's substance/indicator registries and emits a base64url
+  assignment code; `parseAssignmentCode` verifies kind, version, plan,
+  weights and a checksum, rejecting edited/corrupted codes. Honest
+  limit: the checksum is tamper-evidence, not authentication, and a
+  teacher true concentration inside a code is readable by anyone who
+  decodes it — treat codes as classroom handouts, or omit the teacher
+  value to use the generated practice concentration.
+- **Class import**: `importStudentSessions` reads students' exported
+  session JSON files into a class table (per-student totals, per-dimension
+  averages, class mean/median). Malformed files are reported per file and
+  never abort the import; sessions exported before scoring are listed
+  without a total and excluded from class totals.
+- **Reflection scoring**: deterministic and keyword-based (length plus
+  mistake/change/reasoning keyword categories). It checks that technique
+  points were mentioned; it does not judge sincerity or correctness, and
+  its feedback says so. The teacher remains the grader of reflections.
+- **Classification labels**: `classificationLabels` turns a parsed
+  question into its family, aim and technique tags (e.g. KMnO4 →
+  self-indicating, redox colour endpoint, meniscus top-reading;
+  carbonate → 2H+ carbonate, methyl-orange endpoint).
+
+## Voice commands (`src/voice.js`)
+
+Say: **add drop · single drop · start stream · stop · swirl · record
+titre · hint · new aliquot**. The parser is case/punctuation tolerant,
+prefers the longest matching phrase ("single drop" never becomes
+"drop"), always lets stop win ("stop the stream" stops), and returns
+no command for unrecognized speech instead of guessing. Recognition
+uses the browser's Web Speech API where available; where it is not,
+the helper reports unsupported and touch/hand control continues
+unchanged. Recognition quality varies with browser, microphone and
+room noise — the UI should show the recognized command as it acts.
+
+## Asset factory (`tools/asset-factory.mjs`)
+
+```bash
+node tools/asset-factory.mjs   # regenerates src/assets-manifest.js
+```
+
+The factory extracts the bench's real procedural parameters (burette
+dimensions, flask lathe profile, label texts/positions, stand, pipette,
+bottles, droplet) and writes `src/assets-manifest.js`: one entry per
+apparatus piece with geometry, materials, label texture, and licence /
+provenance fields ("Procedural — original code, no external assets").
+`src/bench3d.js` consumes the manifest's labels, flask profile and
+burette dimensions, so the manifest cannot drift from the rendered
+bench; regeneration is idempotent. There are no external models,
+textures or fonts anywhere in the app.
 
 ## Supported titration families (V1)
 
@@ -167,6 +283,10 @@ Cosmo v2 candidates. The app never invents chemistry.
   code in `src/gestures.js`, unit-tested on synthetic sequences.
 - **Three.js (library)**: 3D rendering uses Three.js 0.160.0 (MIT) from
   jsDelivr; all apparatus geometry is procedural and original.
+- **qrcode-generator (library)**: pairing QR codes use
+  qrcode-generator 2.0.4 (MIT) from jsDelivr
+  (`dist/qrcode.min.mjs`, 22,033 bytes), loaded at runtime by
+  `src/qr.js`; a text pairing fallback covers CDN failure.
 - **Muse copilot (model route)**: when the project owner deploys
   `worker/ai-proxy.js` and configures its endpoint in the app, copilot
   hints are generated by Muse Spark (`muse-spark-1.3`) from a
@@ -211,13 +331,18 @@ Until then the local fallback tutor answers every copilot request.
 Repository: `princeemma687-blip/universal-ai-laboratory` (created by Prince,
 2026-12-19 20:10 WAT, inside the build window).
 
-Files: `README.md`, `index.html`, `package.json`, `.gitignore`,
+Files: `README.md`, `index.html`, `companion.html`, `package.json`, `.gitignore`,
 `manifest.webmanifest`, `sw.js`, `icons/icon.svg`,
 `src/engine.js`, `src/bench.js`, `src/bench3d.js`, `src/gestures.js`,
 `src/parser.js`, `src/copilot.js`, `src/handtracking.js`, `src/app.js`,
+`src/signaling.js`, `src/fusion.js`, `src/qr.js`,
+`src/teacher.js`, `src/voice.js`, `src/assets-manifest.js`,
 `src/styles.css`, `tests/engine.test.mjs`, `tests/gestures.test.mjs`,
 `tests/parser.test.mjs`, `tests/copilot.test.mjs`,
-`tests/procedure.test.mjs`, `tools/audit.mjs`,
+`tests/procedure.test.mjs`, `tests/teacher.test.mjs`,
+`tests/voice.test.mjs`, `tests/assets.test.mjs`, `tests/signaling.test.mjs`,
+`tests/fusion.test.mjs`, `tests/qr.test.mjs`, `tools/audit.mjs`,
+`tools/asset-factory.mjs`,
 `examples/ups-lite-ethanoic.json`, `worker/ai-proxy.js`,
 `worker/wrangler.toml`.
 
@@ -230,8 +355,30 @@ Virtual-only laboratory. No real chemicals are handled, and per-substance
 hazard notes are shown in the app. The Section 17 safety gate is
 launch-blocking and covered by red-team and false-positive tests.
 
+## Testing
+
+![Tests](https://github.com/princeemma687-blip/universal-ai-laboratory/actions/workflows/test.yml/badge.svg)
+
+```bash
+node --test tests/*.test.mjs   # unit + real-video fixture tests
+node tools/audit.mjs           # syntax, DOM ids, safety gate, subpath hosting
+```
+
+The recognizer is tuned against freely-licensed real hand videos
+(Wikimedia Commons: hand-washing, Ghanaian/Nigerian sign language,
+dough-kneading, piano) replayed through the actual MediaPipe pipeline;
+representative landmark sequences live in `tests/fixtures/` and are
+asserted in `tests/video-fixtures.test.mjs`. MediaPipe is pretrained —
+the recognizer (pinch hysteresis, confidence gating, hand-loss grace,
+adaptive smoothing) is tuned, the model is not retrained.
+
+Desktop/Android packages: `bash tools/build-packages.sh` builds the
+Windows Electron folder + NSIS installer and the Android APK from the
+same web bundle (hashes in `release/web-bundle-manifest.json`).
+
 ## Licence
 
 To be decided by the project owner before public release beyond the
 hackathon submission. Third-party libraries keep their own licences
-(MediaPipe Apache-2.0, Three.js MIT) and load from their official CDNs.
+(MediaPipe Apache-2.0, Three.js MIT, qrcode-generator MIT) and load from
+their official CDNs.

@@ -583,7 +583,23 @@ export function createSession(input) {
       events.push({ type: 'titrant_added', deltaCm3: d, volumeAddedCm3: Number(volumeAddedCm3.toFixed(2)) });
       return getState();
     },
-    recordEvent(event) { events.push(event); return getState(); },
+    recordEvent(event) {
+      events.push(event);
+      // Bounded log: a long session must not grow memory without limit.
+      if (events.length > 4000) events.splice(1, 500);
+      return getState();
+    },
+    // Persistence restore (reload-mid-titration): exact closure state.
+    restoreState(saved) {
+      if (!saved || typeof saved !== 'object') return getState();
+      volumeAddedCm3 = Math.max(0, Number(saved.volumeAddedCm3) || 0);
+      refillCount = Math.max(0, Math.floor(Number(saved.refillCount) || 0));
+      if (Array.isArray(saved.events) && saved.events.length) {
+        events.length = 0;
+        events.push(...saved.events.slice(-4000));
+      }
+      return getState();
+    },
     getState,
     // Scoring-only accessors: the student-facing state never exposes these.
     equivalenceTitreForScoring() { return vEq; },

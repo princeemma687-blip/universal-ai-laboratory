@@ -17,17 +17,46 @@
 }
 </script>
 </head>
-<body>
+<body data-layout="split" data-screen="workbench">
+<div class="hud-backdrop" aria-hidden="true"><div class="hud-grid"></div><div class="hud-glow"></div></div>
 <header>
-  <h1>Universal AI Laboratory</h1>
-  <p class="subtitle">Immersive titration practicals · hand-tracked 3D bench · deterministic chemistry engine · AI copilot</p>
-  <p id="status-line" class="status-line">Loading…</p>
+  <div class="header-row">
+    <div>
+      <h1>Universal AI Laboratory</h1>
+      <p class="subtitle">Immersive titration practicals · hand-tracked 3D bench · deterministic chemistry engine · AI copilot</p>
+      <p id="status-line" class="status-line">Loading…</p>
+    </div>
+    <div class="hud-leds" aria-label="System status">
+      <span class="led-wrap"><span id="led-camera" class="led"></span>Camera</span>
+      <span class="led-wrap"><span id="led-hand" class="led"></span>Hand</span>
+      <span class="led-wrap"><span id="led-copilot" class="led"></span>Copilot</span>
+      <span class="led-wrap"><span id="led-endpoint" class="led"></span>Endpoint</span>
+      <span class="led-wrap timer-wrap">⏱ <span id="session-timer" class="mono">00:00</span></span>
+    </div>
+  </div>
+  <nav class="screen-nav" aria-label="Primary screens">
+    <button type="button" data-screen-btn="studio">Practical Studio</button>
+    <button type="button" data-screen-btn="workbench" class="active">3D Workbench</button>
+    <button type="button" data-screen-btn="camera">Camera Centre</button>
+    <button type="button" data-screen-btn="notebook">Lab Notebook</button>
+    <button type="button" data-screen-btn="teacher">Teacher Studio</button>
+    <button type="button" data-screen-btn="results">Results</button>
+  </nav>
+  <div class="layout-switcher" aria-label="Layout modes">
+    <span class="layout-label">Layout</span>
+    <button type="button" data-layout-btn="split" class="active">Split</button>
+    <button type="button" data-layout-btn="bench">Bench Focus</button>
+    <button type="button" data-layout-btn="camera">Camera Focus</button>
+    <button type="button" data-layout-btn="notebook">Notebook Focus</button>
+  </div>
+  <p id="restore-banner" class="restore-banner" hidden>Session restored from your last visit on this device. <button id="btn-clear-session" type="button">Start fresh instead</button></p>
 </header>
 
 <main>
-  <aside id="left-rail" aria-label="Question and procedure">
-    <section aria-label="Question builder">
-      <h2>Practical Studio</h2>
+  <aside id="left-rail" aria-label="Question and procedure" data-panel="studio">
+    <section aria-label="Question builder" class="panel" data-panel-name="builder">
+      <h2>Practical Studio <button type="button" class="collapse-btn" data-collapse="builder" aria-label="Collapse Practical Studio">–</button></h2>
+      <div class="panel-body">
       <label for="preset-select">WAEC-style preset question</label>
       <select id="preset-select"></select>
       <p id="question-text" class="question-text"></p>
@@ -68,6 +97,7 @@
 
       <div id="confirm-panel" hidden>
         <h3>Confirm the interpretation</h3>
+        <p id="confirm-labels" class="label-chips" aria-label="Classification labels"></p>
         <ul id="confirm-lines"></ul>
         <ul id="confirm-assumptions" class="assumptions"></ul>
         <div class="button-row">
@@ -75,10 +105,13 @@
           <button id="btn-cancel-build" type="button">Cancel</button>
         </div>
       </div>
+      </div>
     </section>
 
-    <section aria-label="Procedure">
-      <h2>Procedure</h2>
+    <section aria-label="Procedure" class="panel" data-panel-name="procedure">
+      <h2>Procedure <button type="button" class="collapse-btn" data-collapse="procedure" aria-label="Collapse Procedure">–</button></h2>
+      <div class="panel-body">
+      <div class="step-progress" aria-hidden="true"><div id="step-progress-fill"></div></div>
       <ol id="procedure-list">
         <li data-step="rinse-burette">Rinse burette with titrant (not water)</li>
         <li data-step="fill-burette">Fill burette, remove funnel, expel air bubble</li>
@@ -108,11 +141,13 @@
         <button id="btn-rough-done" type="button">Rough titre done</button>
       </div>
       <p id="intervention-banner" class="intervention" role="alert" hidden></p>
+      </div>
     </section>
   </aside>
 
-  <section id="bench" aria-label="Virtual bench">
-    <h2>3D Workbench <span class="badge" id="bench-mode">Loading 3D bench…</span></h2>
+  <section id="bench" aria-label="Virtual bench" class="panel" data-panel="workbench" data-panel-name="bench">
+    <h2>3D Workbench <span class="badge" id="bench-mode">Loading 3D bench…</span> <button type="button" class="collapse-btn" data-collapse="bench" aria-label="Collapse Workbench">–</button></h2>
+    <div class="panel-body">
     <div id="bench3d-container" aria-label="3D titration bench"></div>
     <canvas id="bench-canvas" width="760" height="440" hidden></canvas>
     <div id="controls">
@@ -123,12 +158,13 @@
       <button id="btn-record" type="button">Record titre</button>
       <button id="btn-reset" type="button">New aliquot (reset)</button>
     </div>
+    <p class="note keyboard-hints">Keyboard: <kbd>Space</kbd> swirl · <kbd>↓</kbd> drop · <kbd>Shift</kbd>+<kbd>↓</kbd> stream on/off · <kbd>Enter</kbd> record titre · drag the flask to swirl it</p>
     <dl id="readouts">
-      <div><dt>Titrant added</dt><dd id="readout-volume">0.00 cm3</dd></div>
-      <div><dt>Burette reading</dt><dd id="readout-burette">0.00 cm3</dd></div>
+      <div><dt>Titrant added</dt><dd id="readout-volume" class="mono">0.00 cm3</dd></div>
+      <div><dt>Burette reading</dt><dd id="readout-burette" class="mono">0.00 cm3</dd></div>
       <div><dt>Flask colour</dt><dd id="readout-colour">—</dd></div>
       <div><dt>Endpoint</dt><dd id="readout-endpoint">Not yet</dd></div>
-      <div><dt>pH (learning overlay, not a meter)</dt><dd id="readout-ph">—</dd></div>
+      <div><dt>pH (learning overlay, not a meter)</dt><dd id="readout-ph" class="mono">—</dd></div>
     </dl>
     <div class="meniscus-row">
       <canvas id="meniscus-canvas" width="300" height="150" aria-label="Meniscus zoom view"></canvas>
@@ -145,27 +181,88 @@
         <p id="reading-feedback" class="note"></p>
       </div>
     </div>
+
+    <div class="instrument-dock" aria-label="Instrument dock">
+      <h3>Instrument Dock</h3>
+      <div class="dock-grid">
+        <div>
+          <canvas id="spark-canvas" width="260" height="70" aria-label="Live volume and pH sparkline"></canvas>
+          <p class="note">Live sparkline: titrant volume (cyan) and pH (amber).</p>
+          <label class="check"><input id="chk-ph-overlay" type="checkbox" checked> Show pH learning overlay</label>
+        </div>
+        <div>
+          <label for="calc-expr">Calculator (arithmetic, log10, sqrt)</label>
+          <div class="inline-fields">
+            <input id="calc-expr" type="text" placeholder="0.1*21.25/25 or -log10(0.001)">
+            <button id="btn-calc-eval" type="button">=</button>
+          </div>
+          <p id="calc-result" class="mono calc-result" role="status"></p>
+        </div>
+        <div>
+          <h4>Indicator chart</h4>
+          <table class="indicator-chart"><thead><tr><th>Indicator</th><th>Range</th><th>Acid → Alkali</th></tr></thead><tbody id="indicator-chart-body"></tbody></table>
+        </div>
+        <div>
+          <h4>Session recording</h4>
+          <p class="note">Records the bench view + event overlay locally in your browser. Nothing is uploaded.</p>
+          <button id="btn-record-session" type="button">● Start recording</button>
+          <p id="record-status" class="note" role="status"></p>
+        </div>
+      </div>
+    </div>
+    </div>
   </section>
 
-  <aside id="right-rail" aria-label="Camera and copilot">
-    <section aria-label="Camera centre">
-      <h2>Camera Centre</h2>
+  <aside id="right-rail" aria-label="Camera and copilot" data-panel="camera">
+    <section aria-label="Camera centre" class="panel" data-panel-name="camera">
+      <h2>Camera Centre <button type="button" class="collapse-btn" data-collapse="camera" aria-label="Collapse Camera Centre">–</button></h2>
+      <div class="panel-body">
       <div class="camera-stack">
         <video id="camera-video" playsinline muted></video>
         <canvas id="ghost-canvas" width="320" height="240" aria-label="Hand landmark overlay"></canvas>
       </div>
       <canvas id="luma-canvas" width="32" height="24" hidden></canvas>
+      <label for="source-mode">Tracking source</label>
+      <select id="source-mode">
+        <option value="device">This device camera (built-in / USB webcam / phone camera)</option>
+        <option value="file">Video file on this device</option>
+        <option value="companion">Phone companion (laptop without a camera)</option>
+        <option value="fusion">Two-camera confidence fusion</option>
+      </select>
       <label for="camera-select">Camera</label>
       <select id="camera-select"><option value="">Default camera</option></select>
+      <div id="file-source-panel" hidden>
+        <label for="video-file-input">Hand video file (mp4/webm)</label>
+        <input id="video-file-input" type="file" accept="video/*">
+      </div>
+      <div id="companion-panel" hidden>
+        <p class="note">On your phone, open this app and tap <strong>Use this phone as camera</strong>, or scan the code:</p>
+        <div id="companion-qr" class="companion-qr" aria-label="Pairing QR code"></div>
+        <p>Pairing code: <strong id="companion-code" class="mono">------</strong></p>
+        <p class="note">Pairing URL: <span id="companion-url" class="mono"></span></p>
+        <button id="btn-companion-start" type="button">Start phone pairing</button>
+        <button id="btn-companion-join" type="button">Use this phone as camera</button>
+        <p id="companion-status" class="note" role="status"></p>
+      </div>
+      <div id="fusion-panel" hidden>
+        <label for="fusion-source">Secondary source</label>
+        <select id="fusion-source">
+          <option value="file">Video file</option>
+          <option value="companion">Phone companion</option>
+        </select>
+        <p class="note">Confidence fusion picks the clearer hand each frame and falls back on hand-loss. It is not depth triangulation.</p>
+        <p id="fusion-status" class="note" role="status"></p>
+      </div>
+      <video id="camera-video-2" playsinline muted hidden></video>
       <label class="check"><input id="chk-hand" type="checkbox" checked> Hand-tracking enabled (touch always available)</label>
       <div class="button-row">
         <button id="btn-camera-start" type="button">Start hand-tracking</button>
         <button id="btn-camera-stop" type="button">Stop</button>
       </div>
       <dl class="cam-stats">
-        <div><dt>Negotiated</dt><dd id="cam-settings">—</dd></div>
-        <div><dt>Rate</dt><dd id="cam-fps">—</dd></div>
-        <div><dt>Confidence</dt><dd id="cam-confidence">—</dd></div>
+        <div><dt>Negotiated</dt><dd id="cam-settings" class="mono">—</dd></div>
+        <div><dt>Rate</dt><dd id="cam-fps" class="mono">—</dd></div>
+        <div><dt>Confidence</dt><dd id="cam-confidence" class="mono">—</dd></div>
       </dl>
       <p id="cam-lighting" class="note">Lighting check appears when the camera starts. Target capture 720p; actual negotiated settings are shown above.</p>
       <p id="hand-status" class="note">Hand-tracking off. Pinch grabs the flask, circling swirls it, tilting pours, pointing selects apparatus. The burette tap stays touch-controlled (single-camera depth limit).</p>
@@ -174,12 +271,26 @@
       <input id="sensitivity-range" type="range" min="0.6" max="1.8" step="0.1" value="1">
       <button id="btn-calibrate" type="button">Calibrate reach zone</button>
       <p id="calibration-status" class="note"></p>
+      <div class="voice-box">
+        <h3>Voice control</h3>
+        <button id="btn-voice" type="button">🎤 Start voice control</button>
+        <p id="voice-status" class="note" role="status">Voice off. Commands work in Chrome/Edge with microphone permission.</p>
+        <p class="note">Say: <span id="voice-commands"></span></p>
+      </div>
+      </div>
     </section>
 
-    <section aria-label="AI copilot">
-      <h2>AI Lab Copilot</h2>
+    <section aria-label="AI copilot" class="panel" data-panel-name="copilot">
+      <h2>AI Lab Copilot <button type="button" class="collapse-btn" data-collapse="copilot" aria-label="Collapse Copilot">–</button></h2>
+      <div class="panel-body">
       <label for="copilot-endpoint">Copilot Worker endpoint (optional)</label>
       <input id="copilot-endpoint" type="url" value="https://universal-lab-ai.princeemma687.workers.dev/copilot" placeholder="https://your-worker.workers.dev/copilot">
+      <div class="chip-row" aria-label="Quick questions">
+        <button type="button" class="chip" data-chip="Why is my indicator wrong?">Why is my indicator wrong?</button>
+        <button type="button" class="chip" data-chip="How do I know the endpoint?">How do I know the endpoint?</button>
+        <button type="button" class="chip" data-chip="How do I get concordant titres?">Concordant titres?</button>
+        <button type="button" class="chip" data-chip="Walk me through the calculation">Calculation walkthrough</button>
+      </div>
       <label for="copilot-question">Ask the copilot</label>
       <input id="copilot-question" type="text" placeholder="Why is my indicator wrong?">
       <div class="button-row">
@@ -188,17 +299,19 @@
       </div>
       <p id="copilot-answer" class="copilot-answer"></p>
       <p id="copilot-source" class="note"></p>
+      </div>
     </section>
   </aside>
 
-  <section id="notebook" aria-label="Lab notebook and results">
-    <h2>Lab Notebook</h2>
+  <section id="notebook" aria-label="Lab notebook and results" class="panel" data-panel="notebook" data-panel-name="notebook">
+    <h2>Lab Notebook <button type="button" class="collapse-btn" data-collapse="notebook" aria-label="Collapse Notebook">–</button></h2>
+    <div class="panel-body">
     <table>
       <thead><tr><th>Titre #</th><th>Volume (cm3)</th><th>Concordance</th></tr></thead>
       <tbody id="notebook-body"></tbody>
     </table>
-    <p>Average of concordant titres: <strong id="notebook-average">—</strong></p>
-    <p>Engine concentration from your titres: <strong id="notebook-result">—</strong></p>
+    <p>Average of concordant titres: <strong id="notebook-average" class="mono">—</strong></p>
+    <p>Engine concentration from your titres: <strong id="notebook-result" class="mono">—</strong></p>
     <canvas id="ph-canvas" width="520" height="220" aria-label="pH titration curve learning overlay"></canvas>
     <div class="calc-fields">
       <label for="calc-average-input">Your average titre (cm3)</label>
@@ -215,19 +328,78 @@
     <p id="export-note" class="note"></p>
 
     <div id="results-card" hidden>
-      <h3>Results — <span id="results-total">—</span> · <span id="results-grade">—</span></h3>
+      <h3>Results — <span id="results-total" class="mono">—</span> · <span id="results-grade">—</span></h3>
       <div id="rubric-list"></div>
+      <h4>Blueprint rubric (8 dimensions, teacher-weighted)</h4>
+      <div id="weighted-rubric-list"></div>
       <h4>Calculation walkthrough</h4>
       <ol id="walkthrough-list"></ol>
+      <h4>Reflection</h4>
+      <label for="reflection-text">What went wrong, and what will you change next aliquot? (scored lightly, keyword-based)</label>
+      <textarea id="reflection-text" rows="3" placeholder="e.g. I overshot the endpoint because I streamed too long; next time I will go drop by drop and swirl continuously."></textarea>
+      <button id="btn-reflection" type="button">Score reflection</button>
+      <p id="reflection-feedback" class="note" role="status"></p>
     </div>
 
     <h3>Session timeline (scoring overlay)</h3>
     <ul id="timeline-list" class="timeline"></ul>
+    </div>
+  </section>
+
+  <section id="teacher" aria-label="Teacher and author studio" class="panel" data-panel="teacher" data-panel-name="teacher">
+    <h2>Teacher / Author Studio <button type="button" class="collapse-btn" data-collapse="teacher" aria-label="Collapse Teacher Studio">–</button></h2>
+    <div class="panel-body">
+    <p class="note">Author titration assignments locally — no accounts. Students load the assignment code; you import their exported session JSON files for a class table. Note: a hidden true value inside a code can be read by anyone who decodes it — treat codes as classroom handouts, not secrets.</p>
+    <label for="teacher-title">Assignment title</label>
+    <input id="teacher-title" type="text" placeholder="e.g. Week 4 — Ethanoic acid determination">
+    <p class="note">The assignment uses the Custom question form in Practical Studio (analyte, titrant, concentration, volume, indicator, aim).</p>
+    <h3>Rubric weights (8 blueprint dimensions)</h3>
+    <div class="weights-grid">
+      <label>Preparation <input id="rubric-weight-preparation" type="number" step="0.01" min="0" max="1"></label>
+      <label>Procedure <input id="rubric-weight-procedure" type="number" step="0.01" min="0" max="1"></label>
+      <label>Interaction <input id="rubric-weight-interaction" type="number" step="0.01" min="0" max="1"></label>
+      <label>Measurement <input id="rubric-weight-measurement" type="number" step="0.01" min="0" max="1"></label>
+      <label>Reasoning <input id="rubric-weight-reasoning" type="number" step="0.01" min="0" max="1"></label>
+      <label>Safety <input id="rubric-weight-safety" type="number" step="0.01" min="0" max="1"></label>
+      <label>Result <input id="rubric-weight-result" type="number" step="0.01" min="0" max="1"></label>
+      <label>Reflection <input id="rubric-weight-reflection" type="number" step="0.01" min="0" max="1"></label>
+    </div>
+    <label class="check"><input id="rubric-normalize" type="checkbox" checked> Auto-normalize weights to sum to 1</label>
+    <p id="rubric-weight-message" class="note" role="status"></p>
+    <label for="teacher-true-concentration">Hidden true concentration (mol/dm3, optional — blank uses practice value)</label>
+    <input id="teacher-true-concentration" type="number" step="0.0001" min="0">
+    <label for="teacher-due">Due note (optional)</label>
+    <input id="teacher-due" type="text" placeholder="e.g. Submit exported JSON by Friday">
+    <div class="button-row">
+      <button id="btn-create-assignment" type="button">Create assignment code</button>
+      <button id="btn-copy-assignment" type="button">Copy code</button>
+    </div>
+    <label for="assignment-code-output">Assignment code (give this to students)</label>
+    <textarea id="assignment-code-output" rows="3" readonly></textarea>
+    <h3>Load an assignment (student)</h3>
+    <label for="assignment-load-input">Paste assignment code</label>
+    <textarea id="assignment-load-input" rows="3"></textarea>
+    <button id="btn-load-assignment" type="button">Load assignment</button>
+    <p id="assignment-message" class="note" role="status"></p>
+    <h3>Class results import</h3>
+    <label for="class-session-files">Student session JSON exports (select many)</label>
+    <input id="class-session-files" type="file" accept=".json,application/json" multiple>
+    <p id="class-summary" class="note" role="status"></p>
+    <table><thead><tr><th>Student file</th><th>Total %</th><th>Grade</th><th>Result dim</th><th>Procedure</th></tr></thead><tbody id="class-table-body"></tbody></table>
+    <ul id="class-errors" class="assumptions"></ul>
+    </div>
   </section>
 </main>
 
+<nav id="bottom-dock" aria-label="Quick bench controls">
+  <button id="dock-stream" type="button">Stream</button>
+  <button id="dock-drop" type="button">Drop</button>
+  <button id="dock-swirl" type="button">Swirl</button>
+  <button id="dock-record" type="button">Record</button>
+</nav>
+
 <footer>
-  <p>Virtual-only laboratory: no real chemicals are handled. Supported families: strong–strong, weak acid–strong base, strong acid–weak base (incl. carbonate), KMnO4 redox, dichromate redox. Unsupported titrations are refused with an explanation — the app never invents chemistry. Hand-tracking video is processed locally in your browser and never uploaded. First load downloads ~18 MB of Three.js/MediaPipe runtime from official CDNs, cached afterwards for offline use.</p>
+  <p>Virtual-only laboratory: no real chemicals are handled. Supported families: strong–strong, weak acid–strong base, strong acid–weak base (incl. carbonate), KMnO4 redox, dichromate redox. Unsupported titrations are refused with an explanation — the app never invents chemistry. Hand-tracking video is processed locally in your browser and never uploaded (phone-companion video streams directly between your two devices). First load downloads ~18 MB of Three.js/MediaPipe runtime from official CDNs, cached afterwards for offline use.</p>
 </footer>
 <script type="module" src="src/app.js"></script>
 </body>

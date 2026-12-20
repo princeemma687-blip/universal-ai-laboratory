@@ -6,3 +6,13 @@ name = "universal-lab-ai"
 main = "ai-proxy.js"
 compatibility_date = "2026-12-19"
 workers_dev = true
+
+# Phone-companion WebRTC signaling store (10-minute pairing codes).
+# Create the namespace once, then replace the placeholder id below with
+# the returned namespace id and redeploy:
+#   npx wrangler kv namespace create SIGNAL_KV
+# (or Cloudflare dashboard -> Workers & Pages -> KV -> Create namespace)
+# Without a real id the /signal routes return 503; /copilot is unaffected.
+[[kv_namespaces]]
+binding = "SIGNAL_KV"
+id = "f321b9d6cc8b4784ae714c24dba5ebf2"

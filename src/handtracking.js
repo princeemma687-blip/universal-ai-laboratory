@@ -118,11 +118,30 @@ export async function loadHandLandmarker() {
   return landmarker;
 }
 
-export function drawGhostHand(ctx, landmarks, width, height, { grabbed = false } = {}) {
+export function drawGhostHand(ctx, landmarks, width, height, { grabbed = false, trail = [], ripples = [], nowMs = 0 } = {}) {
   ctx.clearRect(0, 0, width, height);
-  if (!landmarks) return;
   // Mirror x so the overlay matches the mirrored selfie preview.
   const px = (p) => ({ x: (1 - p.x) * width, y: p.y * height });
+  // Hand-cursor trail: recent fingertip positions fading out.
+  if (trail.length > 1) {
+    for (let i = 1; i < trail.length; i += 1) {
+      const a = px(trail[i - 1]);
+      const b = px(trail[i]);
+      ctx.strokeStyle = `rgba(57,194,215,${(i / trail.length) * 0.55})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    }
+  }
+  // Pinch ripples: expanding rings from recent pinch starts.
+  for (const r of ripples) {
+    const age = (nowMs - r.atMs) / 600;
+    if (age < 0 || age > 1) continue;
+    const c = px(r.at);
+    ctx.strokeStyle = `rgba(255,209,102,${(1 - age) * 0.9})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(c.x, c.y, 6 + age * 30, 0, Math.PI * 2); ctx.stroke();
+  }
+  if (!landmarks) return;
   ctx.strokeStyle = grabbed ? '#ffd166' : '#39c2d7';
   ctx.lineWidth = 2;
   for (const [a, b] of HAND_CONNECTIONS) {
@@ -140,6 +159,10 @@ export function drawGhostHand(ctx, landmarks, width, height, { grabbed = false }
     ctx.arc(q.x, q.y, 3, 0, Math.PI * 2);
     ctx.fill();
   }
+  // Fingertip cursor ring.
+  const tip = px(landmarks[8]);
+  ctx.strokeStyle = grabbed ? '#ffd166' : '#7ee2a8';
+  ctx.beginPath(); ctx.arc(tip.x, tip.y, grabbed ? 7 : 5, 0, Math.PI * 2); ctx.stroke();
 }
 
 export function measureMeanLuma(videoEl, sampleCanvas) {
