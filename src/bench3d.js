@@ -25,15 +25,29 @@ export function flaskLiquidScale(flaskVolumeCm3, maxCm3 = 120) {
   return Math.max(0.04, Math.min(1, flaskVolumeCm3 / maxCm3));
 }
 
-function makeLabel(THREE, text) {
+export const BENCH3D_THEMES = {
+  dark: {
+    bg: 0x0d1f38, bench: 0x10233d, gridA: 0x1e5a84, gridB: 0x16324f,
+    glass: 0xdff3ff, metal: 0x8fb8d8, ambient: 0xbfe3ff,
+    labelBg: 'rgba(10,24,48,0.85)', labelStroke: '#39c2d7', labelText: '#e8f4ff', scale: '#e8f4ff',
+  },
+  light: {
+    bg: 0xeef5fb, bench: 0xd7e6f2, gridA: 0x6fa8c8, gridB: 0xb9d2e6,
+    glass: 0xa8d4ee, metal: 0x5b7d9c, ambient: 0xffffff,
+    labelBg: 'rgba(255,255,255,0.94)', labelStroke: '#0b7a94', labelText: '#10233b', scale: '#2c5f7c',
+  },
+};
+
+function makeLabel(THREE, text, theme = 'dark') {
+  const pal = BENCH3D_THEMES[theme] ?? BENCH3D_THEMES.dark;
   const canvas = document.createElement('canvas');
   canvas.width = 256; canvas.height = 64;
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = 'rgba(10,24,48,0.85)';
+  ctx.fillStyle = pal.labelBg;
   ctx.fillRect(0, 0, 256, 64);
-  ctx.strokeStyle = '#39c2d7';
+  ctx.strokeStyle = pal.labelStroke;
   ctx.strokeRect(1, 1, 254, 62);
-  ctx.fillStyle = '#e8f4ff';
+  ctx.fillStyle = pal.labelText;
   ctx.font = '24px sans-serif';
   ctx.textAlign = 'center';
   ctx.fillText(text, 128, 40);
@@ -43,13 +57,14 @@ function makeLabel(THREE, text) {
   return sprite;
 }
 
-function buretteScaleTexture(THREE) {
+function buretteScaleTexture(THREE, theme = 'dark') {
+  const pal = BENCH3D_THEMES[theme] ?? BENCH3D_THEMES.dark;
   const canvas = document.createElement('canvas');
   canvas.width = 128; canvas.height = 1024;
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, 128, 1024);
-  ctx.fillStyle = '#e8f4ff';
-  ctx.strokeStyle = '#e8f4ff';
+  ctx.fillStyle = pal.scale;
+  ctx.strokeStyle = pal.scale;
   ctx.font = '26px monospace';
   for (let i = 0; i <= 50; i += 1) {
     const y = 30 + (i / 50) * 960;
@@ -83,9 +98,10 @@ export async function initBench3D(container, { onSelect = () => {}, onError = ()
   renderer.setPixelRatio(Math.min(globalThis.devicePixelRatio ?? 1, 2));
   container.appendChild(renderer.domElement);
 
+  let benchTheme = document.documentElement?.dataset?.theme === 'dark' ? 'dark' : 'light';
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x0d1f38);
-  scene.fog = new THREE.Fog(0x0d1f38, 12, 30);
+  scene.background = new THREE.Color(BENCH3D_THEMES[benchTheme].bg);
+  scene.fog = new THREE.Fog(BENCH3D_THEMES[benchTheme].bg, 12, 30);
 
   const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 100);
   camera.position.set(3.4, 2.6, 5.2);
@@ -101,7 +117,8 @@ export async function initBench3D(container, { onSelect = () => {}, onError = ()
   controls.maxAzimuthAngle = 0.9;
   controls.enablePan = false;
 
-  scene.add(new THREE.AmbientLight(0xbfe3ff, 0.75));
+  const ambient = new THREE.AmbientLight(BENCH3D_THEMES[benchTheme].ambient, 0.75);
+  scene.add(ambient);
   const key = new THREE.DirectionalLight(0xffffff, 1.6);
   key.position.set(4, 7, 5);
   scene.add(key);
@@ -110,17 +127,17 @@ export async function initBench3D(container, { onSelect = () => {}, onError = ()
   scene.add(rim);
 
   const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0xdff3ff, transparent: true, opacity: 0.22, roughness: 0.08,
+    color: BENCH3D_THEMES[benchTheme].glass, transparent: true, opacity: 0.22, roughness: 0.08,
     metalness: 0, side: THREE.DoubleSide, depthWrite: false,
   });
-  const metalMat = new THREE.MeshStandardMaterial({ color: 0x8fb8d8, roughness: 0.35, metalness: 0.8 });
-  const benchMat = new THREE.MeshStandardMaterial({ color: 0x10233d, roughness: 0.9 });
+  const metalMat = new THREE.MeshStandardMaterial({ color: BENCH3D_THEMES[benchTheme].metal, roughness: 0.35, metalness: 0.8 });
+  const benchMat = new THREE.MeshStandardMaterial({ color: BENCH3D_THEMES[benchTheme].bench, roughness: 0.9 });
 
   // Bench top + grid
   const benchTop = new THREE.Mesh(new THREE.BoxGeometry(7.5, 0.18, 3.4), benchMat);
   benchTop.position.y = -0.09;
   scene.add(benchTop);
-  const grid = new THREE.GridHelper(7.5, 15, 0x1e5a84, 0x16324f);
+  let grid = new THREE.GridHelper(7.5, 15, BENCH3D_THEMES[benchTheme].gridA, BENCH3D_THEMES[benchTheme].gridB);
   grid.position.y = 0.005;
   scene.add(grid);
 
@@ -139,9 +156,10 @@ export async function initBench3D(container, { onSelect = () => {}, onError = ()
   const burette = new THREE.Group();
   const tube = new THREE.Mesh(new THREE.CylinderGeometry(BURETTE_DIMS.radiusTop, BURETTE_DIMS.radiusBottom, BURETTE_DIMS.height, 32, 1, true), glassMat);
   tube.position.y = 2.15;
+  const scaleMat = new THREE.MeshBasicMaterial({ map: buretteScaleTexture(THREE, benchTheme), transparent: true, side: THREE.DoubleSide });
   const scale = new THREE.Mesh(
     new THREE.CylinderGeometry(BURETTE_DIMS.scaleSleeveRadius, BURETTE_DIMS.scaleSleeveRadius, BURETTE_DIMS.scaleSleeveHeight, 32, 1, true),
-    new THREE.MeshBasicMaterial({ map: buretteScaleTexture(THREE), transparent: true, side: THREE.DoubleSide }),
+    scaleMat,
   );
   scale.position.y = 2.15;
   const buretteLiquidMat = new THREE.MeshStandardMaterial({ color: 0x78c8ff, transparent: true, opacity: 0.75, roughness: 0.2 });
@@ -216,10 +234,39 @@ export async function initBench3D(container, { onSelect = () => {}, onError = ()
   indicatorBottle.userData.apparatus = 'indicator';
   scene.add(indicatorBottle);
 
+  const labelSprites = [];
   for (const { text, x, y, z } of BENCH_LABELS) {
-    const label = makeLabel(THREE, text);
+    const label = makeLabel(THREE, text, benchTheme);
     label.position.set(x, y, z);
+    label.userData.labelText = text;
     scene.add(label);
+    labelSprites.push(label);
+  }
+
+  function setTheme(theme) {
+    benchTheme = theme === 'dark' ? 'dark' : 'light';
+    const pal = BENCH3D_THEMES[benchTheme];
+    scene.background.setHex(pal.bg);
+    scene.fog.color.setHex(pal.bg);
+    ambient.color.setHex(pal.ambient);
+    benchMat.color.setHex(pal.bench);
+    glassMat.color.setHex(pal.glass);
+    metalMat.color.setHex(pal.metal);
+    scene.remove(grid);
+    grid.geometry.dispose();
+    grid.material.dispose();
+    grid = new THREE.GridHelper(7.5, 15, pal.gridA, pal.gridB);
+    grid.position.y = 0.005;
+    scene.add(grid);
+    scaleMat.map?.dispose();
+    scaleMat.map = buretteScaleTexture(THREE, benchTheme);
+    scaleMat.needsUpdate = true;
+    for (const sprite of labelSprites) {
+      const fresh = makeLabel(THREE, sprite.userData.labelText, benchTheme);
+      sprite.material.map?.dispose();
+      sprite.material.map = fresh.material.map;
+      sprite.material.needsUpdate = true;
+    }
   }
 
   // Selection highlight
@@ -432,6 +479,7 @@ export async function initBench3D(container, { onSelect = () => {}, onError = ()
 
   return {
     update,
+    setTheme,
     canvas: renderer.domElement,
     get fps() { return fps; },
     get dragging() { return drag.active; },

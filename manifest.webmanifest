@@ -1,1 +1,36 @@
-{"background_color":"#0a1830","description":"Immersive hand-tracked titration practicals with a deterministic chemistry engine and AI copilot. Works offline after first load.","display":"standalone","icons":[{"purpose":"any","sizes":"any","src":"icons/icon.svg","type":"image/svg+xml"}],"name":"Universal AI Laboratory — Titration Practicals","scope":"./","short_name":"AI Laboratory","start_url":"./index.html","theme_color":"#0a1830"}
+{
+  "background_color": "#f4f8fc",
+  "description": "Immersive hand-tracked titration practicals with a deterministic chemistry engine and AI copilot. Works offline after first load.",
+  "display": "standalone",
+  "icons": [
+    {
+      "purpose": "any",
+      "sizes": "192x192",
+      "src": "icons/icon-192.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "512x512",
+      "src": "icons/icon-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "512x512",
+      "src": "icons/icon-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "any",
+      "src": "icons/icon.svg",
+      "type": "image/svg+xml"
+    }
+  ],
+  "name": "Universal AI Laboratory \u2014 Titration Practicals",
+  "scope": "./",
+  "short_name": "AI Laboratory",
+  "start_url": "./index.html",
+  "theme_color": "#f4f8fc"
+}

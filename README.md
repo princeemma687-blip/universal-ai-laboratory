@@ -12,6 +12,25 @@ V2). Fresh code only; no code reused from earlier projects. The governing
 spec is Prince's Universal AI Laboratory Master Blueprint v2; V1 is scoped to
 titration practicals that handle any question within the supported families.
 
+## Status — V1.0.2 (20 Dec 2026)
+
+- ✅ Tabbed laboratory: Studio, Bench, Camera, Notebook, Teacher and Results
+  tabs (bottom tab bar on phones, sticky top tabs on wider screens); each tab
+  shows only its own screen. The Bench tab keeps the layout switcher
+  (Split / Bench / Camera / Notebook companion panels).
+- ✅ Light theme by default with a dark-mode toggle (persisted); the 3D bench,
+  2D fallback and instrument canvases follow the theme.
+- ✅ Accounts + cloud storage (Firebase, free Spark plan): Google sign-in,
+  per-user Firestore sessions/results (`users/{uid}/sessions/current`,
+  `users/{uid}/results/{id}`) with owner-only rules. The app is fully usable
+  signed-out on localStorage; signing in merges the newest session and never
+  loses local data. To activate: paste the Firebase web config into
+  `src/firebase-config.js` and set owner-only Firestore rules:
+  `match /users/{uid}/{document=**} { allow read, write: if request.auth != null && request.auth.uid == uid; }`
+- ✅ Packaged builds bundle the MediaPipe/Three.js runtime locally (offline
+  hand-tracking, no first-load download); the web build loads the same
+  runtime from official CDNs and caches it after first load.
+
 ## Status — Full V1 (19 Dec 2026)
 
 - ✅ Deterministic titration engine (`src/engine.js`): charge-balance pH

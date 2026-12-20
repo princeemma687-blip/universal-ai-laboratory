@@ -20,6 +20,13 @@ import {
   mapToBench, flaskOffsetFromHand, smoothLandmarks,
 } from './handtracking.js';
 import { initBench3D, meniscusRule } from './bench3d.js';
+import {
+  normalizeTheme, nextTheme, normalizeScreen, normalizeLayout,
+  visiblePanelsFor, canvasPalette, THEME_META_COLORS,
+} from './ui.js';
+import {
+  createCloudSync, serializeSessionForCloud, serializeResultForCloud, mergeSessionChoice,
+} from './firebase.js';
 
 const $ = (id) => document.getElementById(id);
 const controller = createBenchController(PRESETS[1]); // ethanoic default demo
@@ -53,6 +60,12 @@ let pinchRipples = [];
 let recording = null;
 let voiceControl = null;
 let companionSession = null;
+let cloud = null;
+let cloudUser = null;
+let currentTheme = 'light';
+let currentScreen = 'workbench';
+let currentLayout = 'split';
+let visiblePanelSet = new Set();
 let fusionState = null;
 let activeSources = [];
 const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
@@ -60,15 +73,77 @@ const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)'
 const SESSION_KEY = 'ual-session-v1';
 const UI_KEY = 'ual-ui-v1';
 
+function localSaveObject() {
+  return {
+    bench: controller.snapshot(),
+    endpoint: $('copilot-endpoint')?.value ?? '',
+    sensitivity: $('sensitivity-range')?.value ?? '1',
+    savedAt: Date.now(),
+  };
+}
+
+function readLocalSave() {
+  try { return JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null'); } catch { return null; }
+}
+
+function cloudSessionDoc(localObj) {
+  return serializeSessionForCloud(localObj, {
+    reflection: $('reflection-text')?.value ?? '',
+    reflectionScore,
+  });
+}
+
 function saveSession() {
+  const localObj = localSaveObject();
   try {
-    localStorage.setItem(SESSION_KEY, JSON.stringify({
-      bench: controller.snapshot(),
-      endpoint: $('copilot-endpoint')?.value ?? '',
-      sensitivity: $('sensitivity-range')?.value ?? '1',
-      savedAt: Date.now(),
-    }));
+    localStorage.setItem(SESSION_KEY, JSON.stringify(localObj));
   } catch { /* storage unavailable: session simply will not persist */ }
+  cloud?.saveSessionDebounced(cloudSessionDoc(localObj));
+}
+
+function setAccountStatus(text) { setText('account-status', text); }
+
+async function onCloudAuthChange(user) {
+  cloudUser = user;
+  const signinBtn = $('btn-signin');
+  const userBox = $('account-user');
+  if (!user) {
+    if (signinBtn) signinBtn.hidden = false;
+    if (userBox) userBox.hidden = true;
+    setAccountStatus('Signed out — your work saves on this device. Sign in to keep sessions and results in your own account.');
+    return;
+  }
+  if (signinBtn) signinBtn.hidden = true;
+  if (userBox) userBox.hidden = false;
+  setText('account-name', user.displayName || user.email || 'Signed in');
+  const avatar = $('account-avatar');
+  if (avatar) {
+    if (user.photoURL) { avatar.src = user.photoURL; avatar.hidden = false; } else avatar.hidden = true;
+  }
+  setAccountStatus('Signed in — syncing your laboratory…');
+  try {
+    const { session: cloudDoc, results } = await cloud.loadLatest();
+    const choice = mergeSessionChoice(readLocalSave(), cloudDoc);
+    if (choice.source === 'cloud') {
+      const res = controller.restore(choice.bench);
+      if (res.ok) {
+        if (choice.endpoint) $('copilot-endpoint').value = choice.endpoint;
+        if (choice.sensitivity) $('sensitivity-range').value = choice.sensitivity;
+        lastTitreCount = controller.viewModel().recordedTitres.length;
+        const bannerText = $('restore-banner-text');
+        if (bannerText) bannerText.textContent = 'Session restored from your account (newest copy).';
+        $('restore-banner').hidden = false;
+        render();
+        saveSession();
+      }
+    } else if (choice.pushLocalUp) {
+      await cloud.saveSessionNow(cloudSessionDoc(localSaveObject()));
+    }
+    const when = cloudDoc?.savedAtIso ? new Date(cloudDoc.savedAtIso).toLocaleString() : null;
+    setAccountStatus(`Signed in. ${results.length} saved result${results.length === 1 ? '' : 's'} in your account${when ? ` · cloud session saved ${when}` : ''}. New work syncs automatically.`);
+  } catch {
+    setAccountStatus('Signed in. Cloud sync is unavailable right now; your work keeps saving on this device.');
+  }
 }
 
 function loadUiPrefs() {
@@ -97,11 +172,12 @@ function showIntervention(mistake) {
 function drawMeniscus(vm) {
   const canvas = $('meniscus-canvas');
   if (!canvas) return;
+  const pal = canvasPalette(currentTheme);
   const ctx = canvas.getContext('2d');
   const w = canvas.width;
   const h = canvas.height;
   ctx.clearRect(0, 0, w, h);
-  ctx.fillStyle = '#0d1f38';
+  ctx.fillStyle = pal.bg;
   ctx.fillRect(0, 0, w, h);
   const rule = meniscusRule(vm.plan.family);
   const reading = vm.state.buretteReadingCm3;
@@ -112,16 +188,16 @@ function drawMeniscus(vm) {
   const bottom = h - 26;
   const frac = vm.state.buretteRemainingCm3 / 50;
   const menY = bottom - frac * (bottom - top);
-  ctx.strokeStyle = '#cfe8ff';
+  ctx.strokeStyle = pal.line;
   ctx.lineWidth = 2;
   ctx.strokeRect(tubeX, top, tubeW, bottom - top);
   ctx.fillStyle = vm.plan.titrant === 'potassiumPermanganate' ? 'rgba(150,40,200,0.9)' : 'rgba(120,200,255,0.6)';
   ctx.fillRect(tubeX + 2, menY, tubeW - 4, bottom - menY);
-  ctx.strokeStyle = '#ffffff';
+  ctx.strokeStyle = pal.meniscus;
   ctx.beginPath();
   ctx.arc(tubeX + tubeW / 2, menY + (rule === 'top' ? -8 : 8), tubeW / 2, rule === 'top' ? 0.15 * Math.PI : 1.15 * Math.PI, rule === 'top' ? 0.85 * Math.PI : 1.85 * Math.PI);
   ctx.stroke();
-  ctx.fillStyle = '#e8f4ff';
+  ctx.fillStyle = pal.text;
   ctx.font = '12px sans-serif';
   ctx.fillText(`Reading: ${reading.toFixed(2)} cm3`, 10, 18);
   ctx.fillText(rule === 'top' ? 'Read TOP of meniscus (dark KMnO4)' : 'Read BOTTOM of meniscus at eye level', 10, h - 8);
@@ -131,13 +207,14 @@ function drawMeniscus(vm) {
 function drawPhCurve(vm) {
   const canvas = $('ph-canvas');
   if (!canvas) return;
+  const pal = canvasPalette(currentTheme);
   const ctx = canvas.getContext('2d');
   const w = canvas.width;
   const h = canvas.height;
   ctx.clearRect(0, 0, w, h);
-  ctx.fillStyle = '#0d1f38';
+  ctx.fillStyle = pal.bg;
   ctx.fillRect(0, 0, w, h);
-  ctx.fillStyle = '#9db8d2';
+  ctx.fillStyle = pal.muted;
   ctx.font = '11px sans-serif';
   const curveData = controller.phCurve();
   if (!curveData.valid || !curveData.curve.length) {
@@ -147,9 +224,9 @@ function drawPhCurve(vm) {
   const maxV = curveData.curve[curveData.curve.length - 1].volumeCm3;
   const x = (v) => 34 + (v / maxV) * (w - 48);
   const y = (pH) => h - 24 - (pH / 14) * (h - 44);
-  ctx.strokeStyle = '#1e3a5c';
+  ctx.strokeStyle = pal.grid;
   ctx.strokeRect(34, 10, w - 48, h - 34);
-  ctx.strokeStyle = '#39c2d7';
+  ctx.strokeStyle = pal.accent;
   ctx.lineWidth = 2;
   ctx.beginPath();
   curveData.curve.forEach((p, i) => {
@@ -160,24 +237,24 @@ function drawPhCurve(vm) {
   ctx.stroke();
   // Current point
   if (vm.state.pH != null) {
-    ctx.fillStyle = '#ffd166';
+    ctx.fillStyle = pal.amber;
     ctx.beginPath();
     ctx.arc(x(vm.state.volumeAddedCm3), y(vm.state.pH), 4, 0, Math.PI * 2);
     ctx.fill();
   }
   // Equivalence marker only after scoring (it would give the answer away).
   if (controller.scored) {
-    ctx.strokeStyle = '#ffd166';
+    ctx.strokeStyle = pal.amber;
     ctx.setLineDash([4, 4]);
     ctx.beginPath();
     ctx.moveTo(x(curveData.equivalenceTitreCm3), 10);
     ctx.lineTo(x(curveData.equivalenceTitreCm3), h - 24);
     ctx.stroke();
     ctx.setLineDash([]);
-    ctx.fillStyle = '#ffd166';
+    ctx.fillStyle = pal.amber;
     ctx.fillText(`eq ${curveData.equivalenceTitreCm3.toFixed(2)} cm3`, x(curveData.equivalenceTitreCm3) + 4, 22);
   }
-  ctx.fillStyle = '#9db8d2';
+  ctx.fillStyle = pal.muted;
   ctx.fillText('pH (learning overlay)', 36, 22);
   ctx.fillText('titrant cm3 →', w - 110, h - 8);
 }
@@ -228,6 +305,8 @@ function renderResults(res) {
   const card = $('results-card');
   if (!card) return;
   card.hidden = false;
+  const emptyNote = $('results-empty-note');
+  if (emptyNote) emptyNote.hidden = true;
   countUp($('results-total'), res.totalPercent);
   setText('results-grade', res.grade);
   const rubric = $('rubric-list');
@@ -249,7 +328,7 @@ function render() {
   if (use3D && bench3d) bench3d.update(vm, interaction);
   else {
     const canvas = $('bench-canvas');
-    if (canvas) drawBench(canvas.getContext('2d'), vm, canvas.width, canvas.height);
+    if (canvas) drawBench(canvas.getContext('2d'), vm, canvas.width, canvas.height, currentTheme);
   }
   drawMeniscus(vm);
   drawPhCurve(vm);
@@ -317,18 +396,19 @@ function render() {
 function drawSparkline() {
   const canvas = $('spark-canvas');
   if (!canvas) return;
+  const pal = canvasPalette(currentTheme);
   const ctx = canvas.getContext('2d');
   const w = canvas.width; const h = canvas.height;
   ctx.clearRect(0, 0, w, h);
-  ctx.fillStyle = '#0d1f38'; ctx.fillRect(0, 0, w, h);
-  if (sparkHistory.length < 2) { ctx.fillStyle = '#9db8d2'; ctx.font = '11px sans-serif'; ctx.fillText('Add titrant to see the live trace', 8, 16); return; }
+  ctx.fillStyle = pal.bg; ctx.fillRect(0, 0, w, h);
+  if (sparkHistory.length < 2) { ctx.fillStyle = pal.muted; ctx.font = '11px sans-serif'; ctx.fillText('Add titrant to see the live trace', 8, 16); return; }
   const maxV = Math.max(10, ...sparkHistory.map((p) => p.v));
   const x = (i) => 6 + (i / (sparkHistory.length - 1)) * (w - 12);
-  ctx.strokeStyle = '#39c2d7'; ctx.lineWidth = 2; ctx.beginPath();
+  ctx.strokeStyle = pal.accent; ctx.lineWidth = 2; ctx.beginPath();
   sparkHistory.forEach((p, i) => { const y = h - 6 - (p.v / maxV) * (h - 16); if (i === 0) ctx.moveTo(x(i), y); else ctx.lineTo(x(i), y); });
   ctx.stroke();
   if (sparkHistory.some((p) => p.pH != null)) {
-    ctx.strokeStyle = '#ffd166'; ctx.beginPath();
+    ctx.strokeStyle = pal.amber; ctx.beginPath();
     let started = false;
     sparkHistory.forEach((p, i) => { if (p.pH == null) return; const y = h - 6 - (p.pH / 14) * (h - 16); if (!started) { ctx.moveTo(x(i), y); started = true; } else ctx.lineTo(x(i), y); });
     ctx.stroke();
@@ -647,19 +727,87 @@ async function startCompanionPairing() {
   }
 }
 
-// --- Techie UI: layouts, screens, micro-interactions, instruments ---
-function applyLayout(layout) {
-  document.body.dataset.layout = layout;
-  document.querySelectorAll('[data-layout-btn]').forEach((b) => b.classList.toggle('active', b.dataset.layoutBtn === layout));
-  saveUiPrefs({ layout });
+// --- Techie UI: tabs, bench layouts, themes, micro-interactions ---
+const PANEL_SELECTORS = {
+  builder: 'section[data-panel-name="builder"]',
+  procedure: 'section[data-panel-name="procedure"]',
+  bench: '#bench',
+  camera: 'section[data-panel-name="camera"]',
+  copilot: 'section[data-panel-name="copilot"]',
+  notebook: '#notebook',
+  teacher: '#teacher',
+};
+
+function panelElement(key) {
+  return document.querySelector(PANEL_SELECTORS[key]);
 }
-function applyScreen(screen) {
-  document.body.dataset.screen = screen;
-  document.querySelectorAll('[data-screen-btn]').forEach((b) => b.classList.toggle('active', b.dataset.screenBtn === screen));
-  saveUiPrefs({ screen });
-  const target = { studio: 'left-rail', workbench: 'bench', camera: 'right-rail', notebook: 'notebook', teacher: 'teacher', results: 'notebook' }[screen];
-  if (target && globalThis.innerWidth <= 1100) $(target)?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
-  if (screen === 'results') $('results-card')?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'center' });
+
+function applyTabVisibility(animate = true) {
+  const { panels, notebookMode } = visiblePanelsFor(currentScreen, currentLayout);
+  const next = new Set(panels);
+  for (const [key, selector] of Object.entries(PANEL_SELECTORS)) {
+    const el = document.querySelector(selector);
+    if (!el) continue;
+    const visible = next.has(key);
+    el.dataset.tabVisible = visible ? 'true' : 'false';
+    if (visible && animate && !visiblePanelSet.has(key) && !reducedMotion) {
+      el.classList.remove('tab-enter');
+      void el.offsetWidth; // restart the enter animation
+      el.classList.add('tab-enter');
+      el.addEventListener('animationend', () => el.classList.remove('tab-enter'), { once: true });
+    }
+  }
+  const leftRail = $('left-rail');
+  if (leftRail) leftRail.dataset.tabVisible = (next.has('builder') || next.has('procedure')) ? 'true' : 'false';
+  const rightRail = $('right-rail');
+  if (rightRail) rightRail.dataset.tabVisible = (next.has('camera') || next.has('copilot')) ? 'true' : 'false';
+  const notebook = $('notebook');
+  if (notebook) notebook.dataset.notebookMode = notebookMode;
+  visiblePanelSet = next;
+}
+
+function applyLayout(layout) {
+  currentLayout = normalizeLayout(layout);
+  document.body.dataset.layout = currentLayout;
+  document.querySelectorAll('[data-layout-btn]').forEach((b) => {
+    const active = b.dataset.layoutBtn === currentLayout;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+  saveUiPrefs({ layout: currentLayout });
+  applyTabVisibility();
+}
+
+function applyScreen(screen, { scroll = true } = {}) {
+  currentScreen = normalizeScreen(screen);
+  document.body.dataset.screen = currentScreen;
+  document.querySelectorAll('[data-screen-btn]').forEach((b) => {
+    const active = b.dataset.screenBtn === currentScreen;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  saveUiPrefs({ screen: currentScreen });
+  applyTabVisibility();
+  if (scroll) {
+    if (currentScreen === 'results' && !$('results-card')?.hidden) {
+      $('results-card')?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'center' });
+    } else {
+      globalThis.scrollTo({ top: 0, behavior: reducedMotion ? 'auto' : 'smooth' });
+    }
+  }
+}
+
+function applyTheme(theme) {
+  currentTheme = normalizeTheme(theme);
+  document.documentElement.dataset.theme = currentTheme;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_META_COLORS[currentTheme]);
+  const label = $('theme-toggle-label');
+  if (label) label.textContent = currentTheme === 'dark' ? 'Light' : 'Dark';
+  $('btn-theme-toggle')?.setAttribute('aria-label', currentTheme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode');
+  saveUiPrefs({ theme: currentTheme });
+  bench3d?.setTheme?.(currentTheme);
+  render();
+  drawSparkline();
 }
 
 function toggleStream() {
@@ -739,10 +887,10 @@ function startRecording() {
   const cctx = composite.getContext('2d');
   let raf = 0;
   const drawFrame = () => {
-    cctx.fillStyle = '#0d1f38'; cctx.fillRect(0, 0, composite.width, composite.height);
+    cctx.fillStyle = canvasPalette(currentTheme).bg; cctx.fillRect(0, 0, composite.width, composite.height);
     try { cctx.drawImage(sourceCanvas, 0, 0, composite.width, 440); } catch { /* tainted frame skip */ }
     const vm = controller.viewModel();
-    cctx.fillStyle = '#e8f4ff'; cctx.font = '14px monospace';
+    cctx.fillStyle = canvasPalette(currentTheme).text; cctx.font = '14px monospace';
     cctx.fillText(`Universal AI Laboratory · ${vm.state.volumeAddedCm3.toFixed(2)} cm3 · ${vm.state.flaskColour} · titres: ${vm.recordedTitres.join(', ') || '—'}`, 10, 462);
     raf = requestAnimationFrame(drawFrame);
   };
@@ -791,6 +939,12 @@ function refreshWeightMessage() {
 function wireExtras() {
   document.querySelectorAll('[data-layout-btn]').forEach((b) => b.addEventListener('click', () => applyLayout(b.dataset.layoutBtn)));
   document.querySelectorAll('[data-screen-btn]').forEach((b) => b.addEventListener('click', () => applyScreen(b.dataset.screenBtn)));
+  $('btn-theme-toggle')?.addEventListener('click', () => applyTheme(nextTheme(currentTheme)));
+  $('btn-signin')?.addEventListener('click', () => {
+    if (cloud) void cloud.signIn();
+    else setAccountStatus('Cloud sign-in is starting up — try again in a moment. Your work keeps saving on this device.');
+  });
+  $('btn-signout')?.addEventListener('click', () => { void cloud?.signOut(); });
   document.querySelectorAll('[data-collapse]').forEach((b) => b.addEventListener('click', () => {
     const panel = document.querySelector(`[data-panel-name="${b.dataset.collapse}"]`);
     panel?.classList.toggle('collapsed');
@@ -994,6 +1148,8 @@ function wire() {
         const indSel = $('indicator-select');
         if (indSel) indSel.value = next.indicator;
         $('results-card').hidden = true;
+        const emptyNote = $('results-empty-note');
+        if (emptyNote) emptyNote.hidden = false;
         lastTitreCount = 0; endpointWasReached = false; sparkHistory = []; reflectionScore = null;
         render();
         saveSession();
@@ -1037,6 +1193,8 @@ function wire() {
   $('btn-finish-score')?.addEventListener('click', () => {
     renderResults(controller.results());
     render();
+    saveSession();
+    void cloud?.saveResult(serializeResultForCloud(controller.exportSession()));
   });
   $('btn-export')?.addEventListener('click', () => {
     const data = controller.exportSession();
@@ -1134,9 +1292,11 @@ async function init() {
   renderIndicatorChart();
 
   // Restore UI prefs + any saved mid-titration session (device-local).
+  // Theme first (light is the default), then tab + bench layout.
   const prefs = loadUiPrefs();
-  if (prefs.layout) applyLayout(prefs.layout);
-  if (prefs.screen) applyScreen(prefs.screen);
+  applyTheme(normalizeTheme(prefs.theme));
+  applyLayout(normalizeLayout(prefs.layout));
+  applyScreen(normalizeScreen(prefs.screen), { scroll: false });
   if (prefs.phOverlay === false) { const c = $('ph-canvas'); if (c) c.style.display = 'none'; const chk = $('chk-ph-overlay'); if (chk) chk.checked = false; }
   if (prefs.sourceMode) {
     const sel = $('source-mode');
@@ -1207,6 +1367,18 @@ async function init() {
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
+
+  // Cloud sync (Google sign-in + per-user Firestore). Fail-soft: the lab
+  // is fully usable signed-out, and local saves remain the safety net.
+  createCloudSync({
+    onAuthChange: (user) => { void onCloudAuthChange(user); },
+    onStatus: (text) => setAccountStatus(text),
+  }).then((sync) => {
+    cloud = sync;
+    if (!sync.configured) {
+      setAccountStatus('Signed out — your work saves on this device. Cloud sign-in activates once the Firebase project config is added.');
+    }
+  }).catch(() => { cloud = null; });
 }
 
 document.addEventListener('DOMContentLoaded', init);

@@ -2,8 +2,14 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#0a1830">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="AI Laboratory">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="theme-color" content="#f4f8fc">
+<script>try{var p=JSON.parse(localStorage.getItem('ual-ui-v1')||'{}');document.documentElement.dataset.theme=p.theme==='dark'?'dark':'light';}catch(e){document.documentElement.dataset.theme='light';}</script>
 <title>Universal AI Laboratory — Titration Practicals V1</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
@@ -33,14 +39,28 @@
       <span class="led-wrap"><span id="led-endpoint" class="led"></span>Endpoint</span>
       <span class="led-wrap timer-wrap">⏱ <span id="session-timer" class="mono">00:00</span></span>
     </div>
+    <button id="btn-theme-toggle" type="button" aria-label="Switch to dark mode">
+      <svg class="theme-icon icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+      <svg class="theme-icon icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+      <span id="theme-toggle-label">Dark</span>
+    </button>
+    <div id="account-box" class="account-box">
+      <button id="btn-signin" type="button">Sign in with Google</button>
+      <span id="account-user" hidden>
+        <img id="account-avatar" alt="" width="26" height="26">
+        <span id="account-name"></span>
+        <button id="btn-signout" type="button">Sign out</button>
+      </span>
+      <p id="account-status" class="note" role="status">Signed out — your work saves on this device. Sign in to keep sessions and results in your own account.</p>
+    </div>
   </div>
-  <nav class="screen-nav" aria-label="Primary screens">
-    <button type="button" data-screen-btn="studio">Practical Studio</button>
-    <button type="button" data-screen-btn="workbench" class="active">3D Workbench</button>
-    <button type="button" data-screen-btn="camera">Camera Centre</button>
-    <button type="button" data-screen-btn="notebook">Lab Notebook</button>
-    <button type="button" data-screen-btn="teacher">Teacher Studio</button>
-    <button type="button" data-screen-btn="results">Results</button>
+  <nav class="screen-nav tab-bar" role="tablist" aria-label="Laboratory tabs">
+    <button type="button" role="tab" aria-selected="false" data-screen-btn="studio"><svg class="tab-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6M10 3v6L4.5 19a2 2 0 0 0 1.8 3h11.4a2 2 0 0 0 1.8-3L14 9V3"/><path d="M7.5 15h9"/></svg><span class="tab-label">Studio</span></button>
+    <button type="button" role="tab" aria-selected="true" data-screen-btn="workbench" class="active"><svg class="tab-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5z"/><path d="M3 7l9 5 9-5M12 12v10"/></svg><span class="tab-label">Bench</span></button>
+    <button type="button" role="tab" aria-selected="false" data-screen-btn="camera"><svg class="tab-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg><span class="tab-label">Camera</span></button>
+    <button type="button" role="tab" aria-selected="false" data-screen-btn="notebook"><svg class="tab-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5v15z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg><span class="tab-label">Notebook</span></button>
+    <button type="button" role="tab" aria-selected="false" data-screen-btn="teacher"><svg class="tab-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 9 12 4 2 9l10 5 10-5z"/><path d="M6 11.5V16c0 1.7 2.7 3 6 3s6-1.3 6-3v-4.5M22 9v5"/></svg><span class="tab-label">Teacher</span></button>
+    <button type="button" role="tab" aria-selected="false" data-screen-btn="results"><svg class="tab-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M8 17V9M13 17V5M18 17v-7"/></svg><span class="tab-label">Results</span></button>
   </nav>
   <div class="layout-switcher" aria-label="Layout modes">
     <span class="layout-label">Layout</span>
@@ -49,7 +69,7 @@
     <button type="button" data-layout-btn="camera">Camera Focus</button>
     <button type="button" data-layout-btn="notebook">Notebook Focus</button>
   </div>
-  <p id="restore-banner" class="restore-banner" hidden>Session restored from your last visit on this device. <button id="btn-clear-session" type="button">Start fresh instead</button></p>
+  <p id="restore-banner" class="restore-banner" hidden><span id="restore-banner-text">Session restored from your last visit on this device.</span> <button id="btn-clear-session" type="button">Start fresh instead</button></p>
 </header>
 
 <main>
@@ -306,28 +326,29 @@
   <section id="notebook" aria-label="Lab notebook and results" class="panel" data-panel="notebook" data-panel-name="notebook">
     <h2>Lab Notebook <button type="button" class="collapse-btn" data-collapse="notebook" aria-label="Collapse Notebook">–</button></h2>
     <div class="panel-body">
-    <table>
+    <p id="results-empty-note" class="note nb-results">No graded results yet. Record concordant titres on the Bench, submit your calculation here in the Notebook, then tap <strong>Finish &amp; score</strong> — your rubric, walkthrough and reflection will appear in this Results tab.</p>
+    <table class="nb-core">
       <thead><tr><th>Titre #</th><th>Volume (cm3)</th><th>Concordance</th></tr></thead>
       <tbody id="notebook-body"></tbody>
     </table>
-    <p>Average of concordant titres: <strong id="notebook-average" class="mono">—</strong></p>
-    <p>Engine concentration from your titres: <strong id="notebook-result" class="mono">—</strong></p>
-    <canvas id="ph-canvas" width="520" height="220" aria-label="pH titration curve learning overlay"></canvas>
-    <div class="calc-fields">
+    <p class="nb-core">Average of concordant titres: <strong id="notebook-average" class="mono">—</strong></p>
+    <p class="nb-core">Engine concentration from your titres: <strong id="notebook-result" class="mono">—</strong></p>
+    <canvas id="ph-canvas" class="nb-core" width="520" height="220" aria-label="pH titration curve learning overlay"></canvas>
+    <div class="calc-fields nb-core">
       <label for="calc-average-input">Your average titre (cm3)</label>
       <input id="calc-average-input" type="number" step="0.01" min="0" placeholder="e.g. 21.27">
       <label for="calc-conc-input">Your calculated concentration (mol/dm3)</label>
       <input id="calc-conc-input" type="number" step="0.0001" min="0" placeholder="e.g. 0.0851">
       <button id="btn-submit-calc" type="button">Submit calculation</button>
     </div>
-    <div class="button-row">
+    <div class="button-row nb-core">
       <button id="btn-finish-score" type="button">Finish &amp; score</button>
       <button id="btn-export" type="button">Export session JSON</button>
       <button id="btn-print" type="button">Print results</button>
     </div>
-    <p id="export-note" class="note"></p>
+    <p id="export-note" class="note nb-core"></p>
 
-    <div id="results-card" hidden>
+    <div id="results-card" class="nb-results" hidden>
       <h3>Results — <span id="results-total" class="mono">—</span> · <span id="results-grade">—</span></h3>
       <div id="rubric-list"></div>
       <h4>Blueprint rubric (8 dimensions, teacher-weighted)</h4>
@@ -341,8 +362,8 @@
       <p id="reflection-feedback" class="note" role="status"></p>
     </div>
 
-    <h3>Session timeline (scoring overlay)</h3>
-    <ul id="timeline-list" class="timeline"></ul>
+    <h3 class="nb-results">Session timeline (scoring overlay)</h3>
+    <ul id="timeline-list" class="timeline nb-results"></ul>
     </div>
   </section>
 

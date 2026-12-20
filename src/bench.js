@@ -492,7 +492,7 @@ export function createBenchController(preset = PRESETS[0]) {
       const vm = viewModel();
       const res = scored ? results() : null;
       return {
-        app: 'universal-ai-laboratory', version: '1.0.0', exportedAt: new Date().toISOString(),
+        app: 'universal-ai-laboratory', version: '1.0.2', exportedAt: new Date().toISOString(),
         question: {
           presetId: currentPreset.id ?? 'custom',
           analyte: session.plan.analyte, titrant: session.plan.titrant,
@@ -519,24 +519,27 @@ export function createBenchController(preset = PRESETS[0]) {
 // ---------------------------------------------------------------------------
 // Canvas fallback bench (used when WebGL/Three.js is unavailable).
 // ---------------------------------------------------------------------------
-export function drawBench(ctx, vm, width, height) {
+export function drawBench(ctx, vm, width, height, theme = 'dark') {
+  const pal = theme === 'light'
+    ? { benchTop: '#d7e6f2', stand: '#5b7d9c', line: '#2c5f7c', text: '#10233b' }
+    : { benchTop: '#10233d', stand: '#8fb8d8', line: '#cfe8ff', text: '#e8f4ff' };
   ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = '#10233d';
+  ctx.fillStyle = pal.benchTop;
   ctx.fillRect(0, height * 0.82, width, height * 0.18);
-  ctx.fillStyle = '#8fb8d8';
+  ctx.fillStyle = pal.stand;
   ctx.fillRect(width * 0.30, height * 0.08, 6, height * 0.74);
   ctx.fillRect(width * 0.20, height * 0.80, width * 0.22, 8);
   const bx = width * 0.36;
   const by = height * 0.06;
   const bw = 26;
   const bh = height * 0.52;
-  ctx.strokeStyle = '#cfe8ff';
+  ctx.strokeStyle = pal.line;
   ctx.lineWidth = 2;
   ctx.strokeRect(bx, by, bw, bh);
   const levelH = bh * vm.buretteLevelFraction;
   ctx.fillStyle = vm.plan.titrant === 'potassiumPermanganate' ? 'rgba(150,40,200,0.85)' : 'rgba(120,200,255,0.55)';
   ctx.fillRect(bx + 2, by + (bh - levelH), bw - 4, levelH);
-  ctx.fillStyle = '#cfe8ff';
+  ctx.fillStyle = pal.line;
   ctx.font = '10px monospace';
   for (let i = 0; i <= 10; i += 1) {
     const y = by + (bh * i) / 10;
@@ -548,7 +551,7 @@ export function drawBench(ctx, vm, width, height) {
   const fy = height * 0.60;
   const fw = width * 0.22;
   const fh = height * 0.20;
-  ctx.strokeStyle = '#cfe8ff';
+  ctx.strokeStyle = pal.line;
   ctx.beginPath();
   ctx.moveTo(fx + fw * 0.42, fy);
   ctx.lineTo(fx + fw * 0.58, fy);
@@ -564,7 +567,7 @@ export function drawBench(ctx, vm, width, height) {
   ctx.fillStyle = vm.state.flaskCss;
   ctx.fillRect(fx, fy + fh - fillH, fw, fillH);
   ctx.restore();
-  ctx.fillStyle = '#e8f4ff';
+  ctx.fillStyle = pal.text;
   ctx.font = '13px sans-serif';
   ctx.fillText('Burette (50 cm3)', bx - 8, by - 6);
   ctx.fillText('Conical flask', fx + 6, fy + fh + 18);
@@ -573,7 +576,7 @@ export function drawBench(ctx, vm, width, height) {
   if (vm.state.pH != null) ctx.fillText(`Learning overlay pH: ${vm.state.pH.toFixed(2)}`, width * 0.62, height * 0.32);
   ctx.fillText(vm.state.endpointReached ? 'Endpoint colour reached' : 'Endpoint not yet reached', width * 0.62, height * 0.40);
   ctx.strokeRect(width * 0.62, height * 0.46, 120, 70);
-  ctx.fillStyle = '#cfe8ff';
+  ctx.fillStyle = pal.line;
   ctx.font = '11px sans-serif';
   ctx.fillText('Meniscus zoom', width * 0.62 + 6, height * 0.46 + 14);
   ctx.beginPath();
