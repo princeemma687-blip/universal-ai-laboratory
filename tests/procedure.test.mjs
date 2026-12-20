@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createBenchController, PRESETS } from '../src/bench.js';
 import { parseQuestion, buildSessionInput } from '../src/parser.js';
 import { meniscusRule, flaskLiquidScale, cssToRgb } from '../src/bench3d.js';
-import { estimateLighting, trackingConfidence, createCalibration, mapToBench, flaskOffsetFromHand, MEDIAPIPE_URLS } from '../src/handtracking.js';
+import { estimateLighting, trackingConfidence, createCalibration, mapToBench, flaskOffsetFromHand, MEDIAPIPE_URLS, mediaPipeUrlCandidates } from '../src/handtracking.js';
 
 function titrateTo(bench, targetCm3) {
   let guard = 0;
@@ -131,4 +131,15 @@ test('handtracking helpers: lighting, confidence, calibration mapping', () => {
   const offset = flaskOffsetFromHand(mapped);
   assert.ok(Math.abs(offset.x) < 0.2);
   assert.match(MEDIAPIPE_URLS.model, /hand_landmarker\.task$/);
+});
+
+test('mediapipe loader prefers packaged local runtime, CDN as fallback', () => {
+  const candidates = mediaPipeUrlCandidates('https://appassets.androidplatform.net/assets/src/handtracking.js');
+  assert.equal(candidates.length, 2);
+  assert.equal(candidates[0].source, 'local');
+  assert.equal(candidates[0].bundle, 'https://appassets.androidplatform.net/assets/vendor/vision_bundle.mjs');
+  assert.equal(candidates[0].wasmBase, 'https://appassets.androidplatform.net/assets/vendor/wasm');
+  assert.equal(candidates[0].model, 'https://appassets.androidplatform.net/assets/vendor/hand_landmarker.task');
+  assert.equal(candidates[1].source, 'cdn');
+  assert.equal(candidates[1].bundle, MEDIAPIPE_URLS.bundle);
 });

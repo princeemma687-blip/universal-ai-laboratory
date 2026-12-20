@@ -14,6 +14,22 @@ STAGE="$REL/web-stage"
 rm -rf "$STAGE"; mkdir -p "$STAGE"
 for f in index.html companion.html manifest.webmanifest sw.js; do cp "$f" "$STAGE/"; done
 cp -r src icons examples "$STAGE/"
+# Packaged builds bundle the MediaPipe/Three runtime locally (vendor/) so
+# hand-tracking and the 3D bench work offline with no first-load download.
+# The staged importmap points Three.js at the local copy; the repo/web
+# build keeps the CDN importmap.
+if [ -d vendor ]; then
+  cp -r vendor "$STAGE/"
+  python3 - <<'PY'
+import pathlib
+p = pathlib.Path("release/web-stage/index.html")
+html = p.read_text()
+html = html.replace("https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js", "./vendor/three.module.js")
+html = html.replace("https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/", "./vendor/addons/")
+p.write_text(html)
+print("staged importmap -> local vendor")
+PY
+fi
 node -e "
 const fs=require('fs'),crypto=require('crypto'),path=require('path');
 const root='$STAGE'; const out={};
@@ -39,28 +55,30 @@ LONGEST=$(find "$WIN" -type f | awk '{ print length, $0 }' | sort -nr | head -1)
 echo "win-unpacked files: $(find "$WIN" -type f | wc -l), longest path: $LONGEST"
 if [ ! -e /usr/share/nsis ]; then ln -sfn "$HOME/workspace/.tools/nsis-pkg/extracted/usr/share/nsis" /usr/share/nsis; fi
 (cd electron && makensis -V2 installer.nsi)
-echo "installer: $(stat -c %s "$REL/Universal AI Laboratory Setup 1.0.0.exe") bytes"
-sha256sum "$REL/Universal AI Laboratory Setup 1.0.0.exe"
+echo "installer: $(stat -c %s "$REL/Universal AI Laboratory Setup 1.0.1.exe") bytes"
+sha256sum "$REL/Universal AI Laboratory Setup 1.0.1.exe"
 fi
 
 # --- 3. Android: manual aapt2/javac/d8/zipalign/apksigner pipeline ---
 SDK="$HOME/Android/Sdk"; BT="$SDK/build-tools/35.0.0"; AJAR="$SDK/platforms/android-36/android.jar"
 export JAVA_HOME="$HOME/jdk17/jdk-17.0.20.1+1" PATH="$HOME/jdk17/jdk-17.0.20.1+1/bin:$PATH"
-WORK="$REL/apk-work"; rm -rf "$WORK"; mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/assets"
+WORK="$REL/apk-work"; rm -rf "$WORK"; mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/assets" "$WORK/res-compiled"
 cp -r "$STAGE/." "$WORK/assets/"
-# extract webkit AAR classes for compile + dex
-mkdir -p "$WORK/webkit"; (cd "$WORK/webkit" && unzip -qo "$HOME/workspace/.tools/apk-build/deps/webkit-1.14.0.aar")
+# v1.0.1: platform-only WebView shell (no AndroidX), real launcher icon,
+# crash reporter, bundled vendor runtime.
+"$BT/aapt2" compile --dir android-manual/res -o "$WORK/res-compiled/res.zip"
 "$BT/aapt2" link -o "$WORK/base.apk" -I "$AJAR" \
   --manifest android-manual/AndroidManifest.xml \
+  -R "$WORK/res-compiled/res.zip" \
   -A "$WORK/assets" --min-sdk-version 26 --target-sdk-version 36 \
-  --version-code 1 --version-name 1.0.0
-javac -encoding UTF-8 --release 17 -cp "$AJAR:$WORK/webkit/classes.jar" -d "$WORK/classes" android-manual/MainActivity.java
+  --version-code 2 --version-name 1.0.1
+javac -encoding UTF-8 --release 17 -cp "$AJAR" -d "$WORK/classes" android-manual/MainActivity.java
 (cd "$WORK/classes" && jar cf "$WORK/appclasses.jar" .)
-"$BT/d8" --lib "$AJAR" --min-api 26 --output "$WORK/dex" "$WORK/appclasses.jar" "$WORK/webkit/classes.jar"
+"$BT/d8" --lib "$AJAR" --min-api 26 --output "$WORK/dex" "$WORK/appclasses.jar"
 cp "$WORK/base.apk" "$WORK/withdex.apk"
 (cd "$WORK/dex" && zip -q "$WORK/withdex.apk" classes.dex)
 "$BT/zipalign" -f 4 "$WORK/withdex.apk" "$WORK/aligned.apk"
-APK="$REL/Universal-AI-Laboratory-debug.apk"
+APK="$REL/Universal-AI-Laboratory-1.0.1.apk"
 "$BT/apksigner" sign --ks "$HOME/workspace/.tools/apk-build/debug.keystore" \
   --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey \
   --out "$APK" "$WORK/aligned.apk"

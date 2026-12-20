@@ -2,5 +2,8 @@ node_modules/
 *.log
 .DS_Store
 release/
+# Packaged-build runtime binaries (MediaPipe/Three) are fetched at build
+# time and shipped inside the APK/installer, never committed as blobs.
+vendor/
 *.apk
 *.exe

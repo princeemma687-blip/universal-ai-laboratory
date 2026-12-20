@@ -14,6 +14,7 @@ const TYPES = {
   '.css': 'text/css', '.json': 'application/json',
   '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml',
   '.png': 'image/png', '.ico': 'image/x-icon',
+  '.wasm': 'application/wasm', '.task': 'application/octet-stream',
 };
 
 function startServer() {

@@ -1,31 +1,83 @@
 package com.princedevs.universallab;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.webkit.PermissionRequest;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.TextView;
 
-import androidx.webkit.WebViewAssetLoader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
- * Universal AI Laboratory — Android shell.
- * Serves the bundled web app over the WebViewAssetLoader https origin so
- * ES modules, localStorage and the service worker behave as on the web.
- * Camera/microphone are granted to the WebView only after the Android
- * runtime permission is granted; frames are processed locally by
- * MediaPipe and never uploaded.
+ * Universal AI Laboratory — Android shell (v1.0.1).
+ *
+ * Deliberately uses ONLY android.webkit platform APIs (no AndroidX): the
+ * bundled web app is served from APK assets through shouldInterceptRequest
+ * on the https://appassets.androidplatform.net origin, so ES modules,
+ * localStorage and getUserMedia behave as on the web. MediaPipe and
+ * Three.js ship inside the APK under assets/vendor/, so hand-tracking
+ * works offline with no first-load download.
+ *
+ * A crash reporter records any uncaught exception to a file and shows it
+ * on next launch with a Copy button, so a failure produces evidence
+ * instead of a silent "has stopped".
  */
 public class MainActivity extends Activity {
+    private static final String ORIGIN = "https://appassets.androidplatform.net";
+    private static final String ASSET_PREFIX = "/assets/";
     private WebView webView;
     private PermissionRequest pendingRequest;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        installCrashReporter();
+        try {
+            buildWebView();
+        } catch (Throwable t) {
+            showFatalError(t);
+            return;
+        }
+        showPreviousCrashIfAny();
+    }
+
+    private void installCrashReporter() {
+        final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
+            try {
+                StringWriter sw = new StringWriter();
+                throwable.printStackTrace(new PrintWriter(sw));
+                File f = new File(getFilesDir(), "crash.txt");
+                try (FileOutputStream out = new FileOutputStream(f)) {
+                    out.write(("Universal AI Laboratory crash\n" + sw).getBytes(StandardCharsets.UTF_8));
+                }
+            } catch (Throwable ignored) {
+            }
+            if (previous != null) previous.uncaughtException(thread, throwable);
+        });
+    }
+
+    private void buildWebView() {
         webView = new WebView(this);
         setContentView(webView);
 
@@ -36,15 +88,33 @@ public class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
 
-        final WebViewAssetLoader assetLoader = new WebViewAssetLoader.Builder()
-                .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
-                .build();
-
         webView.setWebViewClient(new WebViewClient() {
             @Override
-            public android.webkit.WebResourceResponse shouldInterceptRequest(
-                    WebView view, android.webkit.WebResourceRequest request) {
-                return assetLoader.shouldInterceptRequest(request.getUrl());
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                String url = request.getUrl().toString();
+                if (!url.startsWith(ORIGIN + ASSET_PREFIX)) return null;
+                String path = url.substring((ORIGIN + ASSET_PREFIX).length());
+                int q = path.indexOf('?');
+                if (q >= 0) path = path.substring(0, q);
+                if (path.isEmpty()) path = "index.html";
+                try {
+                    InputStream body = getAssets().open(path);
+                    return new WebResourceResponse(mimeFor(path), "utf-8", body);
+                } catch (IOException e) {
+                    return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found",
+                            null, new java.io.ByteArrayInputStream(new byte[0]));
+                }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                // Renderer died (memory/GPU): rebuild the WebView instead of dying with it.
+                try {
+                    view.destroy();
+                } catch (Throwable ignored) {
+                }
+                buildWebView();
+                return true;
             }
         });
 
@@ -66,7 +136,7 @@ public class MainActivity extends Activity {
                         request.grant(request.getResources());
                     } else {
                         pendingRequest = request;
-                        java.util.List<String> wanted = new java.util.ArrayList<>();
+                        List<String> wanted = new ArrayList<>();
                         if (!cameraOk) wanted.add(android.Manifest.permission.CAMERA);
                         if (!micOk) wanted.add(android.Manifest.permission.RECORD_AUDIO);
                         requestPermissions(wanted.toArray(new String[0]), 42);
@@ -75,7 +145,54 @@ public class MainActivity extends Activity {
             }
         });
 
-        webView.loadUrl("https://appassets.androidplatform.net/assets/index.html");
+        webView.loadUrl(ORIGIN + ASSET_PREFIX + "index.html");
+    }
+
+    private static String mimeFor(String path) {
+        String p = path.toLowerCase();
+        if (p.endsWith(".html")) return "text/html";
+        if (p.endsWith(".js") || p.endsWith(".mjs")) return "text/javascript";
+        if (p.endsWith(".css")) return "text/css";
+        if (p.endsWith(".json")) return "application/json";
+        if (p.endsWith(".webmanifest")) return "application/manifest+json";
+        if (p.endsWith(".svg")) return "image/svg+xml";
+        if (p.endsWith(".png")) return "image/png";
+        if (p.endsWith(".wasm")) return "application/wasm";
+        return "application/octet-stream";
+    }
+
+    private void showPreviousCrashIfAny() {
+        File f = new File(getFilesDir(), "crash.txt");
+        if (!f.exists()) return;
+        String text;
+        try (FileInputStream in = new FileInputStream(f)) {
+            byte[] buf = new byte[(int) Math.min(f.length(), 20000)];
+            int n = in.read(buf);
+            text = new String(buf, 0, Math.max(n, 0), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return;
+        }
+        final String crashText = text;
+        new AlertDialog.Builder(this)
+                .setTitle("Previous crash report")
+                .setMessage(crashText.length() > 1500 ? crashText.substring(0, 1500) + "\n…" : crashText)
+                .setPositiveButton("Copy report", (d, w) -> {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("crash", crashText));
+                    f.delete();
+                })
+                .setNegativeButton("Dismiss", (d, w) -> f.delete())
+                .show();
+    }
+
+    private void showFatalError(Throwable t) {
+        StringWriter sw = new StringWriter();
+        t.printStackTrace(new PrintWriter(sw));
+        TextView tv = new TextView(this);
+        tv.setText("Universal AI Laboratory could not start.\n\n" + sw);
+        tv.setTextIsSelectable(true);
+        tv.setPadding(40, 40, 40, 40);
+        setContentView(tv);
     }
 
     @Override
@@ -96,5 +213,14 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (webView != null && webView.canGoBack()) webView.goBack();
         else super.onBackPressed();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (webView != null) {
+            webView.destroy();
+            webView = null;
+        }
+        super.onDestroy();
     }
 }

@@ -12,6 +12,18 @@ export const MEDIAPIPE_URLS = {
   model: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
 };
 
+// Packaged builds (Android APK, Windows app) ship the same runtime files
+// under vendor/ next to index.html, so hand-tracking works offline with no
+// first-load download. The web build has no vendor/ folder and falls back
+// to the official CDNs above.
+export function mediaPipeUrlCandidates(moduleUrl = import.meta.url) {
+  const local = (p) => new URL(`../vendor/${p}`, moduleUrl).href;
+  return [
+    { source: 'local', bundle: local('vision_bundle.mjs'), wasmBase: local('wasm'), model: local('hand_landmarker.task') },
+    { source: 'cdn', ...MEDIAPIPE_URLS },
+  ];
+}
+
 export const MEDIAPIPE_SIZES = {
   bundleBytes: 136870,
   wasmBytes: 9423986,
@@ -105,10 +117,22 @@ export async function startCamera(videoEl, deviceId = undefined) {
 }
 
 export async function loadHandLandmarker() {
-  const vision = await import(/* @vite-ignore */ MEDIAPIPE_URLS.bundle);
-  const fileset = await vision.FilesetResolver.forVisionTasks(MEDIAPIPE_URLS.wasmBase);
+  let lastError = null;
+  for (const urls of mediaPipeUrlCandidates()) {
+    try {
+      const vision = await import(/* @vite-ignore */ urls.bundle);
+      const fileset = await vision.FilesetResolver.forVisionTasks(urls.wasmBase);
+      return await createLandmarker(vision, fileset, urls.model);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError ?? new Error('Hand landmarker failed to load');
+}
+
+async function createLandmarker(vision, fileset, modelPath) {
   const landmarker = await vision.HandLandmarker.createFromOptions(fileset, {
-    baseOptions: { modelAssetPath: MEDIAPIPE_URLS.model, delegate: 'GPU' },
+    baseOptions: { modelAssetPath: modelPath, delegate: 'GPU' },
     runningMode: 'VIDEO',
     numHands: 1,
     minHandDetectionConfidence: 0.5,
