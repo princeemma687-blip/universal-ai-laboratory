@@ -5,8 +5,16 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
@@ -15,6 +23,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import android.widget.TextView;
 
 import java.io.File;
@@ -29,7 +38,13 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Universal AI Laboratory — Android shell (v1.0.1).
+ * Universal AI Laboratory — Android shell (v1.0.3).
+ *
+ * v1.0.3 (Prince's phone verdict): Google sign-in opens in the phone's
+ * real browser via the AndroidBridge (Google blocks sign-in inside
+ * embedded app browsers), and the WebView is padded by the system window
+ * insets so app content never sits under the status bar (battery /
+ * network / time) or the navigation bar.
  *
  * Deliberately uses ONLY android.webkit platform APIs (no AndroidX): the
  * bundled web app is served from APK assets through shouldInterceptRequest
@@ -45,6 +60,9 @@ import java.util.List;
 public class MainActivity extends Activity {
     private static final String ORIGIN = "https://appassets.androidplatform.net";
     private static final String ASSET_PREFIX = "/assets/";
+    // Only the lab's own web address may be opened externally by the page.
+    private static final String EXTERNAL_HOST = "princeemma687-blip.github.io";
+    private boolean darkTheme = false;
     private WebView webView;
     private PermissionRequest pendingRequest;
 
@@ -77,9 +95,73 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** JS bridge: window.AndroidBridge (sign-in + theme). */
+    public class AndroidBridge {
+        @JavascriptInterface
+        public void openExternal(String url) {
+            runOnUiThread(() -> openInSystemBrowser(url));
+        }
+
+        @JavascriptInterface
+        public void setTheme(boolean dark) {
+            runOnUiThread(() -> applySystemBars(dark));
+        }
+    }
+
+    private void openInSystemBrowser(String url) {
+        try {
+            Uri uri = Uri.parse(url);
+            if (!"https".equals(uri.getScheme()) || !EXTERNAL_HOST.equals(uri.getHost())) return;
+            Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            startActivity(intent);
+        } catch (Throwable ignored) {
+            // No browser available: the in-app copy already explains sign-in.
+        }
+    }
+
+    /** Status/navigation bars match the app theme; icons stay readable. */
+    private void applySystemBars(boolean dark) {
+        darkTheme = dark;
+        Window window = getWindow();
+        int barColor = dark ? Color.parseColor("#0a1830") : Color.parseColor("#f4f8fc");
+        window.setStatusBarColor(barColor);
+        window.setNavigationBarColor(barColor);
+        View decor = window.getDecorView();
+        int flags = decor.getSystemUiVisibility();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            flags = dark
+                    ? flags & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    : flags | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            flags = dark
+                    ? flags & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                    : flags | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        }
+        decor.setSystemUiVisibility(flags);
+    }
+
     private void buildWebView() {
         webView = new WebView(this);
-        setContentView(webView);
+        // Pad by system insets: content sits fully below the status bar
+        // and above the navigation bar on every Android version,
+        // including edge-to-edge enforcement on Android 15+.
+        FrameLayout root = new FrameLayout(this);
+        root.addView(webView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        root.setFitsSystemWindows(true);
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            int top = insets.getSystemWindowInsetTop();
+            int bottom = insets.getSystemWindowInsetBottom();
+            int left = insets.getSystemWindowInsetLeft();
+            int right = insets.getSystemWindowInsetRight();
+            view.setPadding(left, top, right, bottom);
+            return insets.consumeSystemWindowInsets();
+        });
+        setContentView(root);
+        applySystemBars(darkTheme);
+        webView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -89,6 +171,16 @@ public class MainActivity extends Activity {
         settings.setAllowContentAccess(false);
 
         webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                String url = request.getUrl().toString();
+                if (url.startsWith(ORIGIN)) return false;
+                // Anything outside the bundled app (sign-in pages etc.)
+                // opens in the phone's real browser, never trapped here.
+                openInSystemBrowser(url);
+                return true;
+            }
+
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 String url = request.getUrl().toString();

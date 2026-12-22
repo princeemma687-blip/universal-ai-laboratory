@@ -492,7 +492,7 @@ export function createBenchController(preset = PRESETS[0]) {
       const vm = viewModel();
       const res = scored ? results() : null;
       return {
-        app: 'universal-ai-laboratory', version: '1.0.2', exportedAt: new Date().toISOString(),
+        app: 'universal-ai-laboratory', version: '1.0.3', exportedAt: new Date().toISOString(),
         question: {
           presetId: currentPreset.id ?? 'custom',
           analyte: session.plan.analyte, titrant: session.plan.titrant,

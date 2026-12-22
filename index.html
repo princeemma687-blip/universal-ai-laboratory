@@ -29,7 +29,7 @@
   <div class="header-row">
     <div>
       <h1>Universal AI Laboratory</h1>
-      <p class="subtitle">Immersive titration practicals · hand-tracked 3D bench · deterministic chemistry engine · AI copilot</p>
+      <p class="subtitle">Immersive titration practicals · hand-tracked 3D bench · real chemistry calculations · AI copilot</p>
       <p id="status-line" class="status-line">Loading…</p>
     </div>
     <div class="hud-leds" aria-label="System status">
@@ -168,6 +168,10 @@
   <section id="bench" aria-label="Virtual bench" class="panel" data-panel="workbench" data-panel-name="bench">
     <h2>3D Workbench <span class="badge" id="bench-mode">Loading 3D bench…</span> <button type="button" class="collapse-btn" data-collapse="bench" aria-label="Collapse Workbench">–</button></h2>
     <div class="panel-body">
+    <div class="gesture-bar">
+      <button id="btn-bench-gesture" type="button">✋ Start gesture control</button>
+      <span id="gesture-pill" class="gesture-pill" hidden><span class="gesture-dot" aria-hidden="true"></span><span id="gesture-pill-text">Gesture control live — move your hand, no video of you is shown</span></span>
+    </div>
     <div id="bench3d-container" aria-label="3D titration bench"></div>
     <canvas id="bench-canvas" width="760" height="440" hidden></canvas>
     <div id="controls">
@@ -224,7 +228,7 @@
         </div>
         <div>
           <h4>Session recording</h4>
-          <p class="note">Records the bench view + event overlay locally in your browser. Nothing is uploaded.</p>
+          <p class="note">Records the bench view on this device only. Nothing is uploaded, and you are never in the recording.</p>
           <button id="btn-record-session" type="button">● Start recording</button>
           <p id="record-status" class="note" role="status"></p>
         </div>
@@ -238,21 +242,23 @@
       <h2>Camera Centre <button type="button" class="collapse-btn" data-collapse="camera" aria-label="Collapse Camera Centre">–</button></h2>
       <div class="panel-body">
       <div class="camera-stack">
-        <video id="camera-video" playsinline muted></video>
-        <canvas id="ghost-canvas" width="320" height="240" aria-label="Hand landmark overlay"></canvas>
+        <video id="camera-video" playsinline muted aria-hidden="true" tabindex="-1"></video>
+        <canvas id="ghost-canvas" width="320" height="240" aria-label="Hand-only tracking view"></canvas>
+        <span class="privacy-badge">🔒 Hand only — your face and body never show</span>
       </div>
+      <p class="note privacy-note">Privacy view is always on: the camera picture itself is never displayed. Only the outline of your hand is drawn, so nobody sees you or your room.</p>
       <canvas id="luma-canvas" width="32" height="24" hidden></canvas>
       <label for="source-mode">Tracking source</label>
       <select id="source-mode">
         <option value="device">This device camera (built-in / USB webcam / phone camera)</option>
         <option value="file">Video file on this device</option>
         <option value="companion">Phone companion (laptop without a camera)</option>
-        <option value="fusion">Two-camera confidence fusion</option>
+        <option value="fusion">Two cameras (uses the clearer hand)</option>
       </select>
       <label for="camera-select">Camera</label>
       <select id="camera-select"><option value="">Default camera</option></select>
       <div id="file-source-panel" hidden>
-        <label for="video-file-input">Hand video file (mp4/webm)</label>
+        <label for="video-file-input">Hand video file from this device</label>
         <input id="video-file-input" type="file" accept="video/*">
       </div>
       <div id="companion-panel" hidden>
@@ -270,7 +276,7 @@
           <option value="file">Video file</option>
           <option value="companion">Phone companion</option>
         </select>
-        <p class="note">Confidence fusion picks the clearer hand each frame and falls back on hand-loss. It is not depth triangulation.</p>
+        <p class="note">With two cameras the app follows whichever hand it can see more clearly, and switches if one view loses your hand.</p>
         <p id="fusion-status" class="note" role="status"></p>
       </div>
       <video id="camera-video-2" playsinline muted hidden></video>
@@ -280,12 +286,12 @@
         <button id="btn-camera-stop" type="button">Stop</button>
       </div>
       <dl class="cam-stats">
-        <div><dt>Negotiated</dt><dd id="cam-settings" class="mono">—</dd></div>
+        <div><dt>Camera</dt><dd id="cam-settings" class="mono">—</dd></div>
         <div><dt>Rate</dt><dd id="cam-fps" class="mono">—</dd></div>
         <div><dt>Confidence</dt><dd id="cam-confidence" class="mono">—</dd></div>
       </dl>
-      <p id="cam-lighting" class="note">Lighting check appears when the camera starts. Target capture 720p; actual negotiated settings are shown above.</p>
-      <p id="hand-status" class="note">Hand-tracking off. Pinch grabs the flask, circling swirls it, tilting pours, pointing selects apparatus. The burette tap stays touch-controlled (single-camera depth limit).</p>
+      <p id="cam-lighting" class="note">Lighting check appears when the camera starts.</p>
+      <p id="hand-status" class="note">Gesture control off. Tap Start gesture control on the Bench, or start here: pinch grabs the flask, circling swirls it, tilting pours, pointing selects apparatus. You never see a video of yourself — your hand simply moves the apparatus.</p>
       <p id="gesture-status" class="note"></p>
       <label for="sensitivity-range">Pinch sensitivity</label>
       <input id="sensitivity-range" type="range" min="0.6" max="1.8" step="0.1" value="1">
@@ -294,7 +300,7 @@
       <div class="voice-box">
         <h3>Voice control</h3>
         <button id="btn-voice" type="button">🎤 Start voice control</button>
-        <p id="voice-status" class="note" role="status">Voice off. Commands work in Chrome/Edge with microphone permission.</p>
+        <p id="voice-status" class="note" role="status">Voice off. Tap start and allow the microphone to use voice commands.</p>
         <p class="note">Say: <span id="voice-commands"></span></p>
       </div>
       </div>
@@ -303,8 +309,8 @@
     <section aria-label="AI copilot" class="panel" data-panel-name="copilot">
       <h2>AI Lab Copilot <button type="button" class="collapse-btn" data-collapse="copilot" aria-label="Collapse Copilot">–</button></h2>
       <div class="panel-body">
-      <label for="copilot-endpoint">Copilot Worker endpoint (optional)</label>
-      <input id="copilot-endpoint" type="url" value="https://universal-lab-ai.princeemma687.workers.dev/copilot" placeholder="https://your-worker.workers.dev/copilot">
+      <label for="copilot-endpoint">Copilot connection (optional)</label>
+      <input id="copilot-endpoint" type="url" value="https://universal-lab-ai.princeemma687.workers.dev/copilot" placeholder="Leave as it is">
       <div class="chip-row" aria-label="Quick questions">
         <button type="button" class="chip" data-chip="Why is my indicator wrong?">Why is my indicator wrong?</button>
         <button type="button" class="chip" data-chip="How do I know the endpoint?">How do I know the endpoint?</button>
@@ -332,7 +338,7 @@
       <tbody id="notebook-body"></tbody>
     </table>
     <p class="nb-core">Average of concordant titres: <strong id="notebook-average" class="mono">—</strong></p>
-    <p class="nb-core">Engine concentration from your titres: <strong id="notebook-result" class="mono">—</strong></p>
+    <p class="nb-core">Concentration from your titres: <strong id="notebook-result" class="mono">—</strong></p>
     <canvas id="ph-canvas" class="nb-core" width="520" height="220" aria-label="pH titration curve learning overlay"></canvas>
     <div class="calc-fields nb-core">
       <label for="calc-average-input">Your average titre (cm3)</label>
@@ -343,7 +349,7 @@
     </div>
     <div class="button-row nb-core">
       <button id="btn-finish-score" type="button">Finish &amp; score</button>
-      <button id="btn-export" type="button">Export session JSON</button>
+      <button id="btn-export" type="button">Export session file</button>
       <button id="btn-print" type="button">Print results</button>
     </div>
     <p id="export-note" class="note nb-core"></p>
@@ -351,7 +357,7 @@
     <div id="results-card" class="nb-results" hidden>
       <h3>Results — <span id="results-total" class="mono">—</span> · <span id="results-grade">—</span></h3>
       <div id="rubric-list"></div>
-      <h4>Blueprint rubric (8 dimensions, teacher-weighted)</h4>
+      <h4>Marking rubric (8 areas, teacher-weighted)</h4>
       <div id="weighted-rubric-list"></div>
       <h4>Calculation walkthrough</h4>
       <ol id="walkthrough-list"></ol>
@@ -362,7 +368,7 @@
       <p id="reflection-feedback" class="note" role="status"></p>
     </div>
 
-    <h3 class="nb-results">Session timeline (scoring overlay)</h3>
+    <h3 class="nb-results">Session timeline</h3>
     <ul id="timeline-list" class="timeline nb-results"></ul>
     </div>
   </section>
@@ -370,7 +376,7 @@
   <section id="teacher" aria-label="Teacher and author studio" class="panel" data-panel="teacher" data-panel-name="teacher">
     <h2>Teacher / Author Studio <button type="button" class="collapse-btn" data-collapse="teacher" aria-label="Collapse Teacher Studio">–</button></h2>
     <div class="panel-body">
-    <p class="note">Author titration assignments locally — no accounts. Students load the assignment code; you import their exported session JSON files for a class table. Note: a hidden true value inside a code can be read by anyone who decodes it — treat codes as classroom handouts, not secrets.</p>
+    <p class="note">Author titration assignments on this device. Students load the assignment code; you import their exported session files for a class table. Note: a hidden true value inside a code can be read by anyone who decodes it — treat codes as classroom handouts, not secrets.</p>
     <label for="teacher-title">Assignment title</label>
     <input id="teacher-title" type="text" placeholder="e.g. Week 4 — Ethanoic acid determination">
     <p class="note">The assignment uses the Custom question form in Practical Studio (analyte, titrant, concentration, volume, indicator, aim).</p>
@@ -403,7 +409,7 @@
     <button id="btn-load-assignment" type="button">Load assignment</button>
     <p id="assignment-message" class="note" role="status"></p>
     <h3>Class results import</h3>
-    <label for="class-session-files">Student session JSON exports (select many)</label>
+    <label for="class-session-files">Student session files (select many)</label>
     <input id="class-session-files" type="file" accept=".json,application/json" multiple>
     <p id="class-summary" class="note" role="status"></p>
     <table><thead><tr><th>Student file</th><th>Total %</th><th>Grade</th><th>Result dim</th><th>Procedure</th></tr></thead><tbody id="class-table-body"></tbody></table>
@@ -420,7 +426,7 @@
 </nav>
 
 <footer>
-  <p>Virtual-only laboratory: no real chemicals are handled. Supported families: strong–strong, weak acid–strong base, strong acid–weak base (incl. carbonate), KMnO4 redox, dichromate redox. Unsupported titrations are refused with an explanation — the app never invents chemistry. Hand-tracking video is processed locally in your browser and never uploaded (phone-companion video streams directly between your two devices). First load downloads ~18 MB of Three.js/MediaPipe runtime from official CDNs, cached afterwards for offline use.</p>
+  <p>Virtual-only laboratory: no real chemicals are handled. Supported families: strong–strong, weak acid–strong base, strong acid–weak base (incl. carbonate), KMnO4 redox, dichromate redox. Unsupported titrations are refused with an explanation — the app never invents chemistry. Your camera is used only to follow your hand on this device: the picture is never shown, recorded or uploaded, and only the outline of your hand is ever drawn.</p>
 </footer>
 <script type="module" src="src/app.js"></script>
 </body>

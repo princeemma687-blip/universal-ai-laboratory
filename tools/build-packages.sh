@@ -55,8 +55,8 @@ LONGEST=$(find "$WIN" -type f | awk '{ print length, $0 }' | sort -nr | head -1)
 echo "win-unpacked files: $(find "$WIN" -type f | wc -l), longest path: $LONGEST"
 if [ ! -e /usr/share/nsis ]; then ln -sfn "$HOME/workspace/.tools/nsis-pkg/extracted/usr/share/nsis" /usr/share/nsis; fi
 (cd electron && makensis -V2 installer.nsi)
-echo "installer: $(stat -c %s "$REL/Universal AI Laboratory Setup 1.0.2.exe") bytes"
-sha256sum "$REL/Universal AI Laboratory Setup 1.0.2.exe"
+echo "installer: $(stat -c %s "$REL/Universal AI Laboratory Setup 1.0.3.exe") bytes"
+sha256sum "$REL/Universal AI Laboratory Setup 1.0.3.exe"
 fi
 
 # --- 3. Android: manual aapt2/javac/d8/zipalign/apksigner pipeline ---
@@ -71,14 +71,14 @@ cp -r "$STAGE/." "$WORK/assets/"
   --manifest android-manual/AndroidManifest.xml \
   -R "$WORK/res-compiled/res.zip" \
   -A "$WORK/assets" --min-sdk-version 26 --target-sdk-version 36 \
-  --version-code 3 --version-name 1.0.2
+  --version-code 4 --version-name 1.0.3
 javac -encoding UTF-8 --release 17 -cp "$AJAR" -d "$WORK/classes" android-manual/MainActivity.java
 (cd "$WORK/classes" && jar cf "$WORK/appclasses.jar" .)
 "$BT/d8" --lib "$AJAR" --min-api 26 --output "$WORK/dex" "$WORK/appclasses.jar"
 cp "$WORK/base.apk" "$WORK/withdex.apk"
 (cd "$WORK/dex" && zip -q "$WORK/withdex.apk" classes.dex)
 "$BT/zipalign" -f 4 "$WORK/withdex.apk" "$WORK/aligned.apk"
-APK="$REL/Universal-AI-Laboratory-1.0.2.apk"
+APK="$REL/Universal-AI-Laboratory-1.0.3.apk"
 "$BT/apksigner" sign --ks "$HOME/workspace/.tools/apk-build/debug.keystore" \
   --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey \
   --out "$APK" "$WORK/aligned.apk"

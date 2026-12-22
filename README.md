@@ -12,6 +12,24 @@ V2). Fresh code only; no code reused from earlier projects. The governing
 spec is Prince's Universal AI Laboratory Master Blueprint v2; V1 is scoped to
 titration practicals that handle any question within the supported families.
 
+## Status — V1.0.3 (22 Dec 2026)
+
+Fix build from Prince's real-phone verdict on v1.0.2:
+- ✅ Android Google sign-in opens the live web app in the phone's real
+  browser via a native bridge (Google blocks sign-in inside embedded app
+  browsers); web popup/redirect flow unchanged, signed-out mode complete.
+- ✅ Bench tab scrolls on phones (vertical swipe scrolls the page, sideways
+  drag orbits; content clears the dock/tab bar), and app content sits
+  below the status bar via system window insets + safe-area padding.
+- ✅ Privacy camera view always on: raw video is never displayed — only
+  the hand skeleton on a clean backdrop. During a practical there is no
+  self-video on the bench at all; gestures apply directly, with a small
+  gesture-status pill. Bench has a Start gesture control button.
+- ✅ Smoother tracking: One Euro landmark filter, ~30 fps pacing, 960x540
+  capture, GPU with CPU fallback.
+- ✅ Plain-language UI: no library/infrastructure names in app copy
+  (credits remain here in the README). Polish pass on tabs/buttons/cards.
+
 ## Status — V1.0.2 (20 Dec 2026)
 
 - ✅ Tabbed laboratory: Studio, Bench, Camera, Notebook, Teacher and Results

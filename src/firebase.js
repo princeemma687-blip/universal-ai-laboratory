@@ -16,6 +16,57 @@ import { FIREBASE_CONFIG, isFirebaseConfigured } from './firebase-config.js';
 
 const SDK_BASE = 'https://www.gstatic.com/firebasejs/10.14.1';
 
+// The live web app. Google refuses sign-in inside embedded app browsers
+// (disallowed_useragent — Prince's v1.0.2 phone verdict), so inside the
+// Android app the sign-in button opens this address in the phone's real
+// browser instead, where Google sign-in works and the account syncs.
+export const WEB_APP_URL = 'https://princeemma687-blip.github.io/universal-ai-laboratory/';
+
+export const EXTERNAL_SIGNIN_MESSAGE =
+  'Opening secure sign-in in your browser — sign in there and your sessions and results sync to your account. This app keeps saving on this device too.';
+
+// True for embedded app browsers (Android WebView and friends), where
+// Google sign-in is blocked. Real Chrome/Safari never match.
+export function isEmbeddedWebView(userAgent = '', hostname = '') {
+  const ua = String(userAgent ?? '');
+  if (hostname === 'appassets.androidplatform.net') return true;
+  if (/;\s*wv\)/i.test(ua)) return true; // Android WebView marker
+  if (/Android/i.test(ua) && /Version\/[\d.]+/i.test(ua) && /Chrome\//i.test(ua)) return true;
+  return false;
+}
+
+// Decide how the sign-in button behaves in this environment.
+// 'external-bridge': Android app bridge opens the system browser.
+// 'external-window': embedded browser without a bridge — open a new tab.
+// 'popup': normal browser — in-page Google sign-in.
+export function signInRoute({ bridge = null, userAgent = '', hostname = '' } = {}) {
+  if (bridge && typeof bridge.openExternal === 'function') return 'external-bridge';
+  if (isEmbeddedWebView(userAgent, hostname)) return 'external-window';
+  return 'popup';
+}
+
+export function currentSignInRoute() {
+  const bridge = globalThis.AndroidBridge ?? null;
+  return signInRoute({
+    bridge,
+    userAgent: globalThis.navigator?.userAgent ?? '',
+    hostname: globalThis.location?.hostname ?? '',
+  });
+}
+
+// Open the web app for sign-in. Returns true when an external route was
+// taken (caller must not also attempt in-page sign-in).
+export function openExternalSignIn({ onStatus = () => {} } = {}) {
+  const route = currentSignInRoute();
+  if (route === 'popup') return false;
+  onStatus(EXTERNAL_SIGNIN_MESSAGE);
+  try {
+    if (route === 'external-bridge') globalThis.AndroidBridge.openExternal(WEB_APP_URL);
+    else globalThis.open?.(WEB_APP_URL, '_blank', 'noopener');
+  } catch { /* status copy already tells the user where to sign in */ }
+  return true;
+}
+
 // --- Pure helpers (unit-tested) ---
 
 export function serializeSessionForCloud(localSave, extra = {}) {
@@ -85,6 +136,9 @@ export async function createCloudSync({ onAuthChange = () => {}, onStatus = () =
     available: false,
     configured: isFirebaseConfigured(),
     async signIn() {
+      // Even when the cloud layer could not start here (offline, embedded
+      // browser), the Android app can still open browser sign-in.
+      if (openExternalSignIn({ onStatus })) return;
       onStatus(isFirebaseConfigured()
         ? 'Cloud sign-in is unavailable right now. Your work keeps saving on this device.'
         : 'Cloud sign-in is not set up yet. Your work keeps saving on this device.');
@@ -146,6 +200,9 @@ export async function createCloudSync({ onAuthChange = () => {}, onStatus = () =
     configured: true,
     get user() { return currentUser; },
     async signIn() {
+      // Android app / embedded browser: Google blocks sign-in in here, so
+      // open the web app in the real browser instead of failing silently.
+      if (openExternalSignIn({ onStatus })) return;
       try {
         await authMod.signInWithPopup(auth, provider);
       } catch (err) {
@@ -157,7 +214,9 @@ export async function createCloudSync({ onAuthChange = () => {}, onStatus = () =
             return;
           } catch { /* fall through to guidance */ }
         }
-        onStatus('Google sign-in could not complete here. In the Android app, Google may block sign-in inside embedded browsers — open the web version in Chrome to sign in. Your work keeps saving on this device either way.');
+        if (!openExternalSignIn({ onStatus })) {
+          onStatus('Google sign-in could not complete here. Your work keeps saving on this device either way — try again when you are online.');
+        }
       }
     },
     async signOut() {
@@ -179,7 +238,7 @@ export async function createCloudSync({ onAuthChange = () => {}, onStatus = () =
         await fsMod.setDoc(fsMod.doc(db, 'users', currentUser.uid, 'results', resultDocId(docData.completedAtMs)), docData);
         onStatus('Result saved to your account.');
       } catch {
-        onStatus('Result saved on this device; cloud save will retry when you are online.');
+        onStatus('Result saved on this device; account save will retry when you are online.');
       }
     },
     async loadLatest() {

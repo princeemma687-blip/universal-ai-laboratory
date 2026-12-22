@@ -116,6 +116,9 @@ export async function initBench3D(container, { onSelect = () => {}, onError = ()
   controls.minAzimuthAngle = -0.9;
   controls.maxAzimuthAngle = 0.9;
   controls.enablePan = false;
+  // Vertical swipes must scroll the page (Prince's v1.0.2 verdict: the
+  // bench tab would not scroll). Sideways drags still orbit the bench.
+  renderer.domElement.style.touchAction = 'pan-y';
 
   const ambient = new THREE.AmbientLight(BENCH3D_THEMES[benchTheme].ambient, 0.75);
   scene.add(ambient);

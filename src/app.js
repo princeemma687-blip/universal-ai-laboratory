@@ -26,6 +26,7 @@ import {
 } from './ui.js';
 import {
   createCloudSync, serializeSessionForCloud, serializeResultForCloud, mergeSessionChoice,
+  openExternalSignIn,
 } from './firebase.js';
 
 const $ = (id) => document.getElementById(id);
@@ -340,7 +341,8 @@ function render() {
   setText('readout-ph', vm.state.pH == null ? '— (redox)' : vm.state.pH.toFixed(2));
   setText('readout-burette', `${vm.state.buretteReadingCm3.toFixed(2)} cm3 (read ${meniscusRule(vm.plan.family)} of meniscus)`);
   setText('question-text', vm.preset.question ?? 'Custom question — see confirmation details.');
-  setText('status-line', `${SUBSTANCES[vm.plan.analyte].name} vs ${SUBSTANCES[vm.plan.titrant].name} · ${vm.plan.family} · step: ${vm.currentStep ?? 'complete'}`);
+  const stepLabel = PROCEDURE_STEPS.find((st) => st.id === vm.currentStep)?.label;
+  setText('status-line', `${SUBSTANCES[vm.plan.analyte].name} vs ${SUBSTANCES[vm.plan.titrant].name} · ${stepLabel ? `Now: ${stepLabel}` : 'Practical complete'}`);
 
   const tbody = $('notebook-body');
   if (tbody) {
@@ -520,10 +522,10 @@ async function copilotAsk(useQuestion) {
   if (answerEl) answerEl.classList.remove('typing-dots');
   setText('copilot-answer', result.answer);
   setText('copilot-source', result.source === 'worker'
-    ? 'Answered by the Muse copilot Worker from the session snapshot. The deterministic rubric still grades.'
+    ? 'Answered by your AI copilot from your session so far. The marking rubric still does the grading.'
     : result.source === 'safety-gate'
-      ? 'Blocked by the Section 17 safety gate before any model call.'
-      : 'Answered by the local fallback tutor (Worker not configured or unreachable).');
+      ? 'That request is outside what this laboratory can help with.'
+      : 'Answered by the built-in tutor on this device.');
 }
 
 // --- Hand tracking ---
@@ -538,7 +540,7 @@ async function refreshCameras() {
 
 async function ensureLandmarker() {
   if (landmarker) return landmarker;
-  setText('hand-status', 'Loading MediaPipe Hand Landmarker (first load ~18 MB total runtime, then cached)…');
+  setText('hand-status', 'Preparing hand tracking…');
   landmarker = await loadHandLandmarker();
   return landmarker;
 }
@@ -554,7 +556,7 @@ async function buildSources(mode) {
   const addDevice = async (videoEl, id) => {
     const { stream, settings } = await startCamera(videoEl, $('camera-select')?.value || undefined);
     cameraStream = stream;
-    setText('cam-settings', `${settings.width ?? '?'}×${settings.height ?? '?'} @ ${settings.frameRate ?? '?'} fps (negotiated)`);
+    setText('cam-settings', `${settings.width ?? '?'}×${settings.height ?? '?'} @ ${settings.frameRate ?? '?'} fps`);
     await refreshCameras();
     sources.push({ id, video: videoEl, kind: 'device', lastTime: -1 });
   };
@@ -599,11 +601,13 @@ async function startHandTracking() {
     handTrail = []; pinchRipples = [];
     handLoopRunning = true;
     setLed('led-camera', 'on');
-    setText('hand-status', `Hand-tracking live (${mode} source). Pinch to grab the flask, circle to swirl, tilt to pour, point to select. Touch always works too.`);
+    setText('hand-status', 'Gesture control live. Pinch to grab the flask, circle to swirl, tilt to pour, point to select. No video of you is shown — your hand moves the apparatus directly. Touch always works too.');
+    updateGesturePill(true);
     handLoop();
   } catch (err) {
     setLed('led-camera', 'warn');
-    setText('hand-status', `Hand-tracking unavailable (${err.message}). Touch controls remain fully available.`);
+    setText('hand-status', 'Gesture control could not start (camera permission or connection). Touch controls remain fully available.');
+    updateGesturePill(false);
   }
 }
 
@@ -615,14 +619,22 @@ function stopHandTracking() {
   activeSources = [];
   interaction = { grabbed: false, flaskTarget: null, tiltDeg: 0, swirling: false, selected: interaction.selected };
   setLed('led-camera', null); setLed('led-hand', null);
-  setText('hand-status', 'Hand-tracking stopped. Touch controls active.');
+  setText('hand-status', 'Gesture control stopped. Touch controls active.');
+  updateGesturePill(false);
+  const ghost = $('ghost-canvas');
+  if (ghost) drawGhostHand(ghost.getContext('2d'), null, ghost.width, ghost.height, { dark: currentTheme === 'dark' });
   render();
 }
 
+let lastDetectMs = 0;
 function handLoop() {
   if (!handLoopRunning || !landmarker) return;
   const ghost = $('ghost-canvas');
   const now = performance.now();
+  // Frame pacing for low-end phones: tracking at most ~30 times a second
+  // keeps gestures smooth without heating the phone or starving the bench.
+  if (now - lastDetectMs < 30) { requestAnimationFrame(handLoop); return; }
+  lastDetectMs = now;
   const detections = [];
   let anyFrame = false;
   for (const source of activeSources) {
@@ -642,8 +654,8 @@ function handLoop() {
     if (activeSources.length > 1 && fusionState) {
       fused = fusionState.update(detections, { nowMs: now, maxAgeMs: 300 });
       setText('fusion-status', fused.sourceId
-        ? `Fusion: using ${fused.sourceId} hand (confidence ${fused.confidence.toFixed(2)}, switches ${fused.switchCount})`
-        : 'Fusion: no hand in either source');
+        ? `Following the ${fused.sourceId === 'primary' ? 'first' : 'second'} camera's hand`
+        : 'No hand seen by either camera yet');
     }
     const g = recognizer.update(fused.landmarks, now, fused.confidence);
     smoothedLandmarks = g.landmarks;
@@ -675,7 +687,8 @@ function handLoop() {
       calibrationSamples.push(g.handCenter);
       setText('calibration-status', `Calibrating… sweep your hand to the corners (${calibrationSamples.length} samples). Tap Finish calibration when done.`);
     }
-    if (ghost) drawGhostHand(ghost.getContext('2d'), smoothedLandmarks, ghost.width, ghost.height, { grabbed: g.grabbed, trail: handTrail, ripples: pinchRipples, nowMs: now });
+    if (ghost) drawGhostHand(ghost.getContext('2d'), smoothedLandmarks, ghost.width, ghost.height, { grabbed: g.grabbed, trail: handTrail, ripples: pinchRipples, nowMs: now, dark: currentTheme === 'dark' });
+    updateGesturePill(true, g);
     const conf = trackingConfidence(smoothedLandmarks, fused.handedness ?? null);
     setText('cam-confidence', `${conf.label} (${conf.score})`);
     setLed('led-hand', g.landmarks ? (conf.score >= 0.55 ? 'on' : 'warn') : null);
@@ -695,6 +708,24 @@ function handLoop() {
     render();
   }
   requestAnimationFrame(handLoop);
+}
+
+// Bench gesture pill: the ONLY tracking indicator on the bench screen.
+// No self-video anywhere during a practical — gestures apply directly.
+function updateGesturePill(live, g = null) {
+  const pill = $('gesture-pill');
+  const btn = $('btn-bench-gesture');
+  if (pill) pill.hidden = !live;
+  if (btn) btn.textContent = live ? '✋ Gesture control on — tap to stop' : '✋ Start gesture control';
+  if (live && g) {
+    const label = !g.landmarks ? 'Show your hand to the camera'
+      : g.grabbed ? (g.pouring ? 'Pouring…' : 'Flask grabbed — circle to swirl, tilt to pour')
+      : g.gesture === 'pinch' ? 'Pinch seen — move over the flask to grab it'
+      : g.pointing ? 'Pointing — apparatus selected'
+      : 'Hand seen — pinch to grab the flask';
+    setText('gesture-pill-text', label);
+    pill?.classList.toggle('grabbed', Boolean(g.grabbed));
+  }
 }
 
 // Phone companion (laptop side): pairing code + QR + guest peer session.
@@ -805,6 +836,7 @@ function applyTheme(theme) {
   if (label) label.textContent = currentTheme === 'dark' ? 'Light' : 'Dark';
   $('btn-theme-toggle')?.setAttribute('aria-label', currentTheme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode');
   saveUiPrefs({ theme: currentTheme });
+  try { globalThis.AndroidBridge?.setTheme?.(currentTheme === 'dark'); } catch { /* web build */ }
   bench3d?.setTheme?.(currentTheme);
   render();
   drawSparkline();
@@ -879,7 +911,7 @@ function startRecording() {
   const status = (m) => setText('record-status', m);
   const sourceCanvas = (use3D && bench3d?.canvas) ? bench3d.canvas : $('bench-canvas');
   if (!sourceCanvas?.captureStream || typeof MediaRecorder === 'undefined') {
-    status('Recording is not supported in this browser (MediaRecorder unavailable). Session JSON export still works.');
+    status('Recording is not supported here. Exporting your session file still works.');
     return;
   }
   const composite = document.createElement('canvas');
@@ -907,7 +939,7 @@ function startRecording() {
     const a = document.createElement('a');
     a.href = url; a.download = 'universal-ai-laboratory-session.webm'; a.click();
     URL.revokeObjectURL(url);
-    status(`Recording saved (${(blob.size / 1024).toFixed(0)} KB WebM, local only). Export the session JSON too for the full record.`);
+    status(`Recording saved (${(blob.size / 1024).toFixed(0)} KB video, on this device only). Export the session file too for the full record.`);
     recording = null;
     const btn = $('btn-record-session'); if (btn) btn.textContent = '● Start recording';
   };
@@ -941,8 +973,17 @@ function wireExtras() {
   document.querySelectorAll('[data-screen-btn]').forEach((b) => b.addEventListener('click', () => applyScreen(b.dataset.screenBtn)));
   $('btn-theme-toggle')?.addEventListener('click', () => applyTheme(nextTheme(currentTheme)));
   $('btn-signin')?.addEventListener('click', () => {
-    if (cloud) void cloud.signIn();
-    else setAccountStatus('Cloud sign-in is starting up — try again in a moment. Your work keeps saving on this device.');
+    if (cloud) { void cloud.signIn(); return; }
+    // Android app: open browser sign-in immediately, even before the
+    // account layer has finished starting up.
+    if (!openExternalSignIn({ onStatus: setAccountStatus })) {
+      setAccountStatus('Sign-in is starting up — try again in a moment. Your work keeps saving on this device.');
+    }
+  });
+  $('btn-bench-gesture')?.addEventListener('click', () => {
+    if (handLoopRunning) { stopHandTracking(); return; }
+    const chk = $('chk-hand'); if (chk) chk.checked = true;
+    void startHandTracking();
   });
   $('btn-signout')?.addEventListener('click', () => { void cloud?.signOut(); });
   document.querySelectorAll('[data-collapse]').forEach((b) => b.addEventListener('click', () => {
@@ -1112,7 +1153,7 @@ function wireExtras() {
       onError: (err) => setText('voice-status', `Voice: ${err.message ?? err}`),
     });
     if (!voiceControl.supported) {
-      setText('voice-status', 'Voice control is not supported in this browser (Web Speech API unavailable). Touch and keyboard remain fully available.');
+      setText('voice-status', 'Voice control is not supported here. Touch and gesture control remain fully available.');
       $('btn-voice').disabled = true;
       return;
     }
@@ -1205,7 +1246,7 @@ function wire() {
     a.download = 'universal-ai-laboratory-session.json';
     a.click();
     URL.revokeObjectURL(url);
-    setText('export-note', 'Session JSON exported (question, titres, timeline, mistakes and rubric; hidden truth appears only in the scored results section).');
+    setText('export-note', 'Session file exported (question, titres, timeline, mistakes and rubric; the hidden answer appears only in the scored results).');
   });
   $('btn-print')?.addEventListener('click', () => window.print());
 
@@ -1334,21 +1375,23 @@ async function init() {
         use3D = false;
         container.hidden = true;
         $('bench-canvas').hidden = false;
-        setText('bench-mode', '2D canvas fallback bench (WebGL/CDN unavailable — touch controls fully active)');
+        setText('bench-mode', '2D bench · touch and gesture controls fully active');
         render();
       },
     });
     if (bench3d) {
       use3D = true;
       $('bench-canvas').hidden = true;
-      setText('bench-mode', '3D bench (Three.js) · drag to orbit within limits · click apparatus to select');
+      setText('bench-mode', '3D bench · drag sideways to look around · tap apparatus to select · swipe up or down to scroll');
       render();
     }
   }
 
+  const ghostInit = $('ghost-canvas');
+  if (ghostInit) drawGhostHand(ghostInit.getContext('2d'), null, ghostInit.width, ghostInit.height, { dark: currentTheme === 'dark' });
   refreshCameras().catch(() => {});
   setText('copilot-answer', fallbackHint(buildStateSnapshot(controller.viewModel(), { currentStep: controller.viewModel().currentStep }), ''));
-  setText('copilot-source', 'Muse copilot route configured. The local tutor answers if the Worker is unreachable.');
+  setText('copilot-source', 'Your AI copilot is ready. The built-in tutor answers if the connection drops.');
 
   // Copilot route LED: health-check the Worker (local tutor covers failures).
   try {
@@ -1359,7 +1402,7 @@ async function init() {
     const res = await fetch(healthUrl, { signal: ctrl.signal });
     clearTimeout(timer);
     setLed('led-copilot', res.ok ? 'on' : 'warn');
-    if (res.ok) setText('copilot-source', 'Muse copilot Worker reachable. The local tutor answers if a call ever fails.');
+    if (res.ok) setText('copilot-source', 'Your AI copilot is connected. The built-in tutor answers if a call ever fails.');
   } catch {
     setLed('led-copilot', 'warn');
   }
@@ -1368,7 +1411,7 @@ async function init() {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
-  // Cloud sync (Google sign-in + per-user Firestore). Fail-soft: the lab
+  // Account sync (Google sign-in + per-user cloud storage). Fail-soft: the lab
   // is fully usable signed-out, and local saves remain the safety net.
   createCloudSync({
     onAuthChange: (user) => { void onCloudAuthChange(user); },
@@ -1376,7 +1419,7 @@ async function init() {
   }).then((sync) => {
     cloud = sync;
     if (!sync.configured) {
-      setAccountStatus('Signed out — your work saves on this device. Cloud sign-in activates once the Firebase project config is added.');
+      setAccountStatus('Signed out — your work saves on this device. Sign in to keep sessions and results in your own account.');
     }
   }).catch(() => { cloud = null; });
 }

@@ -105,7 +105,9 @@ export async function startCamera(videoEl, deviceId = undefined) {
   const stream = await navigator.mediaDevices.getUserMedia({
     video: {
       ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
-      width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 },
+      // 960x540 is plenty for hand landmarks and far kinder to low-end
+      // phones than 720p: faster tracking, less heat, smoother gestures.
+      width: { ideal: 960 }, height: { ideal: 540 }, frameRate: { ideal: 30, max: 30 },
       facingMode: 'user',
     },
     audio: false,
@@ -131,19 +133,40 @@ export async function loadHandLandmarker() {
 }
 
 async function createLandmarker(vision, fileset, modelPath) {
-  const landmarker = await vision.HandLandmarker.createFromOptions(fileset, {
-    baseOptions: { modelAssetPath: modelPath, delegate: 'GPU' },
+  const options = (delegate) => ({
+    baseOptions: { modelAssetPath: modelPath, delegate },
     runningMode: 'VIDEO',
     numHands: 1,
     minHandDetectionConfidence: 0.5,
     minHandPresenceConfidence: 0.5,
     minTrackingConfidence: 0.5,
   });
-  return landmarker;
+  try {
+    return await vision.HandLandmarker.createFromOptions(fileset, options('GPU'));
+  } catch {
+    // Some low-end phones cannot run the GPU path; CPU still tracks.
+    return vision.HandLandmarker.createFromOptions(fileset, options('CPU'));
+  }
 }
 
-export function drawGhostHand(ctx, landmarks, width, height, { grabbed = false, trail = [], ripples = [], nowMs = 0 } = {}) {
-  ctx.clearRect(0, 0, width, height);
+// Privacy hand view: the ONLY camera-derived picture the app ever draws is
+// the hand skeleton on a clean backdrop. Raw video frames (face, body,
+// room) are never rendered to screen — the <video> element itself is kept
+// invisible by CSS and used solely as the tracker's input.
+export function drawPrivacyBackdrop(ctx, width, height, dark = false) {
+  const grad = ctx.createLinearGradient(0, 0, width, height);
+  if (dark) { grad.addColorStop(0, '#0d1f38'); grad.addColorStop(1, '#123a5c'); }
+  else { grad.addColorStop(0, '#e8f3fb'); grad.addColorStop(1, '#cfe6f4'); }
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, width, height);
+  ctx.strokeStyle = dark ? 'rgba(57,194,215,0.14)' : 'rgba(11,122,148,0.14)';
+  ctx.lineWidth = 1;
+  for (let x = 0; x <= width; x += 32) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke(); }
+  for (let y = 0; y <= height; y += 32) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(width, y); ctx.stroke(); }
+}
+
+export function drawGhostHand(ctx, landmarks, width, height, { grabbed = false, trail = [], ripples = [], nowMs = 0, dark = false } = {}) {
+  drawPrivacyBackdrop(ctx, width, height, dark);
   // Mirror x so the overlay matches the mirrored selfie preview.
   const px = (p) => ({ x: (1 - p.x) * width, y: p.y * height });
   // Hand-cursor trail: recent fingertip positions fading out.
@@ -165,7 +188,16 @@ export function drawGhostHand(ctx, landmarks, width, height, { grabbed = false, 
     ctx.lineWidth = 2;
     ctx.beginPath(); ctx.arc(c.x, c.y, 6 + age * 30, 0, Math.PI * 2); ctx.stroke();
   }
-  if (!landmarks) return;
+  if (!landmarks) {
+    ctx.fillStyle = dark ? 'rgba(157,184,210,0.9)' : 'rgba(77,106,134,0.95)';
+    ctx.font = '600 13px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('Show your hand — only your hand is drawn here', width / 2, height / 2);
+    ctx.font = '11px system-ui, sans-serif';
+    ctx.fillText('Your face and body never appear on screen', width / 2, height / 2 + 18);
+    ctx.textAlign = 'left';
+    return;
+  }
   ctx.strokeStyle = grabbed ? '#ffd166' : '#39c2d7';
   ctx.lineWidth = 2;
   for (const [a, b] of HAND_CONNECTIONS) {

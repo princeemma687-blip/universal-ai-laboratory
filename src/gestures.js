@@ -32,6 +32,56 @@ export function smoothLandmarks(previous, next, alpha = 0.45) {
   }));
 }
 
+// One Euro filter (Casiez et al.): adaptive low-pass that smooths jitter
+// hard when the hand is still and follows fast motion with little lag.
+// Pure and unit-tested; used for landmark smoothing on low-end phones.
+export function oneEuroAlpha(cutoffHz, dtSeconds) {
+  const tau = 1 / (2 * Math.PI * Math.max(0.01, cutoffHz));
+  return 1 / (1 + tau / Math.max(0.001, dtSeconds));
+}
+
+export function createOneEuroLandmarkSmoother({ minCutoff = 1.4, beta = 0.9, derivativeCutoff = 1.0 } = {}) {
+  let prev = null;       // filtered landmarks
+  let prevRaw = null;    // last raw landmarks
+  let prevDeriv = null;  // filtered derivative per landmark
+  let lastMs = null;
+  return {
+    reset() { prev = null; prevRaw = null; prevDeriv = null; lastMs = null; },
+    update(next, timeMs = 0) {
+      if (!next) { this.reset(); return null; }
+      if (!prev || prev.length !== next.length || lastMs == null) {
+        prev = next.map((p) => ({ x: p.x, y: p.y, z: p.z ?? 0 }));
+        prevRaw = prev.map((p) => ({ ...p }));
+        prevDeriv = next.map(() => ({ x: 0, y: 0, z: 0 }));
+        lastMs = timeMs;
+        return prev.map((p) => ({ ...p }));
+      }
+      const dt = Math.min(0.1, Math.max(0.004, (timeMs - lastMs) / 1000 || 1 / 30));
+      lastMs = timeMs;
+      const aDeriv = oneEuroAlpha(derivativeCutoff, dt);
+      const out = next.map((p, i) => {
+        const raw = { x: p.x, y: p.y, z: p.z ?? 0 };
+        const deriv = {
+          x: prevDeriv[i].x + aDeriv * (((raw.x - prevRaw[i].x) / dt) - prevDeriv[i].x),
+          y: prevDeriv[i].y + aDeriv * (((raw.y - prevRaw[i].y) / dt) - prevDeriv[i].y),
+          z: prevDeriv[i].z + aDeriv * (((raw.z - prevRaw[i].z) / dt) - prevDeriv[i].z),
+        };
+        prevDeriv[i] = deriv;
+        const speed = Math.hypot(deriv.x, deriv.y);
+        const alpha = oneEuroAlpha(minCutoff + beta * speed, dt);
+        return {
+          x: prev[i].x + alpha * (raw.x - prev[i].x),
+          y: prev[i].y + alpha * (raw.y - prev[i].y),
+          z: prev[i].z + alpha * (raw.z - prev[i].z),
+        };
+      });
+      prevRaw = next.map((p) => ({ x: p.x, y: p.y, z: p.z ?? 0 }));
+      prev = out;
+      return out.map((p) => ({ ...p }));
+    },
+  };
+}
+
 export function handCenter(landmarks) {
   const ids = [LANDMARK.wrist, LANDMARK.indexMcp, LANDMARK.middleMcp, 13, 17];
   const sum = ids.reduce((acc, id) => ({ x: acc.x + landmarks[id].x, y: acc.y + landmarks[id].y }), { x: 0, y: 0 });
@@ -84,6 +134,7 @@ export function gestureOptionsForSensitivity(sensitivity = 1) {
     minHandScale: 0.04,
     smoothing: 0.5,
     adaptiveSmoothing: true,
+    smoothingMode: 'oneeuro',
     pourTiltDeg: 35,
     pinchDebounceFrames: 2,
     pourDebounceFrames: 3,
@@ -105,6 +156,8 @@ export function createGestureRecognizer(options = {}) {
   const minHandScale = options.minHandScale ?? 0;
   const smoothing = options.smoothing ?? 0.45;
   const adaptive = options.adaptiveSmoothing ?? false;
+  const smoothingMode = options.smoothingMode ?? 'ema';
+  const oneEuro = createOneEuroLandmarkSmoother(options.oneEuro ?? {});
   const pourTiltDeg = options.pourTiltDeg ?? 35;
   const pinchDebounceFrames = options.pinchDebounceFrames ?? 0;
   const pourDebounceFrames = options.pourDebounceFrames ?? 0;
@@ -159,6 +212,7 @@ export function createGestureRecognizer(options = {}) {
     pouringNow = false;
     tiltFrames = 0;
     smoothed = null;
+    oneEuro.reset();
     lastAngle = null;
     swirlAngleAccum = 0;
     centerTrail.length = 0;
@@ -173,13 +227,19 @@ export function createGestureRecognizer(options = {}) {
     }
     missingFrames = 0;
 
-    // Adaptive smoothing: follow fast motion closely, smooth hard at rest.
-    let alpha = smoothing;
-    if (adaptive && smoothed) {
-      const speed = distance(handCenter(landmarks), handCenter(smoothed));
-      alpha = Math.max(0.22, Math.min(0.62, 0.22 + speed * 4.5));
+    if (smoothingMode === 'oneeuro') {
+      // One Euro: still hands are smoothed hard (no jitter), fast hands are
+      // followed closely (little lag) — smoother feel on low-end phones.
+      smoothed = oneEuro.update(landmarks, timeMs);
+    } else {
+      // Adaptive EMA smoothing: follow fast motion, smooth hard at rest.
+      let alpha = smoothing;
+      if (adaptive && smoothed) {
+        const speed = distance(handCenter(landmarks), handCenter(smoothed));
+        alpha = Math.max(0.22, Math.min(0.62, 0.22 + speed * 4.5));
+      }
+      smoothed = smoothLandmarks(smoothed, landmarks, alpha);
     }
-    smoothed = smoothLandmarks(smoothed, landmarks, alpha);
     const center = handCenter(smoothed);
     const pinch = pinchDistance(smoothed);
     const scale = handScale(smoothed);
@@ -294,7 +354,7 @@ export function createGestureRecognizer(options = {}) {
   return {
     update,
     reset() {
-      smoothed = null; pinching = false; grabbed = false;
+      smoothed = null; oneEuro.reset(); pinching = false; grabbed = false;
       lastCenter = null; lastAngle = null; swirlAngleAccum = 0; swirlRotations = 0;
       missingFrames = 0; tiltFrames = 0; pouringNow = false; lastPointAt = null; wasPointing = false;
       centerTrail.length = 0;
