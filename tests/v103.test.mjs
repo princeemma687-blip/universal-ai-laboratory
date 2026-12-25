@@ -133,9 +133,9 @@ test('smoothing: One Euro kills jitter at rest and follows fast motion', () => {
   assert.equal(gestureOptionsForSensitivity(1).smoothingMode, 'oneeuro');
 });
 
-test('version: 1.0.3 everywhere it ships', () => {
-  assert.match(read('electron/package.json'), /"version":"1\.0\.3"/);
-  assert.match(read('electron/installer.nsi'), /Setup 1\.0\.3\.exe/);
-  assert.match(read('tools/build-packages.sh'), /--version-code 4 --version-name 1\.0\.3/);
-  assert.match(read('tools/build-packages.sh'), /Universal-AI-Laboratory-1\.0\.3\.apk/);
+test('version: 1.0.5 everywhere it ships', () => {
+  assert.match(read('electron/package.json'), /"version":"1\.0\.5"/);
+  assert.match(read('electron/installer.nsi'), /Setup 1\.0\.5\.exe/);
+  assert.match(read('tools/build-packages.sh'), /--version-code 6 --version-name 1\.0\.5/);
+  assert.match(read('tools/build-packages.sh'), /Universal-AI-Laboratory-1\.0\.5\.apk/);
 });

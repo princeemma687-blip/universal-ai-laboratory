@@ -10,6 +10,7 @@
 // the factory, not by hand.
 
 import { BENCH_LABELS, FLASK_PROFILE, BURETTE_DIMS } from './assets-manifest.js';
+import { dragDecision, clampDragPosition, swirlDelta, isMovable } from './pointer.js';
 
 export function cssToRgb(css) {
   const m = String(css).match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
@@ -77,7 +78,7 @@ function buretteScaleTexture(THREE, theme = 'dark') {
   return texture;
 }
 
-export async function initBench3D(container, { onSelect = () => {}, onError = () => {}, onFlaskDrag = () => {}, reducedMotion = false } = {}) {
+export async function initBench3D(container, { onSelect = () => {}, onError = () => {}, onFlaskDrag = () => {}, onApparatusDrag = () => {}, onTapHold = () => {}, reducedMotion = false } = {}) {
   let THREE;
   let OrbitControls;
   try {
@@ -89,13 +90,16 @@ export async function initBench3D(container, { onSelect = () => {}, onError = ()
   }
 
   let renderer;
+  const smallScreen = (container.clientWidth || 760) < 700;
   try {
-    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    // Low-end phones (v1.0.4): no MSAA and a capped pixel ratio on small
+    // screens - the bench stays sharp enough and stops hanging the phone.
+    renderer = new THREE.WebGLRenderer({ antialias: !smallScreen, alpha: true, powerPreference: 'low-power' });
   } catch (err) {
     onError(err);
     return null;
   }
-  renderer.setPixelRatio(Math.min(globalThis.devicePixelRatio ?? 1, 2));
+  renderer.setPixelRatio(Math.min(globalThis.devicePixelRatio ?? 1, smallScreen ? 1.5 : 2));
   container.appendChild(renderer.domElement);
 
   let benchTheme = document.documentElement?.dataset?.theme === 'dark' ? 'dark' : 'light';
@@ -129,7 +133,7 @@ export async function initBench3D(container, { onSelect = () => {}, onError = ()
   rim.position.set(-5, 3, -4);
   scene.add(rim);
 
-  const glassMat = new THREE.MeshPhysicalMaterial({
+  const glassMat = new THREE.MeshStandardMaterial({
     color: BENCH3D_THEMES[benchTheme].glass, transparent: true, opacity: 0.22, roughness: 0.08,
     metalness: 0, side: THREE.DoubleSide, depthWrite: false,
   });
@@ -157,11 +161,11 @@ export async function initBench3D(container, { onSelect = () => {}, onError = ()
 
   // Burette: glass tube, scale sleeve, liquid column, tap, jet
   const burette = new THREE.Group();
-  const tube = new THREE.Mesh(new THREE.CylinderGeometry(BURETTE_DIMS.radiusTop, BURETTE_DIMS.radiusBottom, BURETTE_DIMS.height, 32, 1, true), glassMat);
+  const tube = new THREE.Mesh(new THREE.CylinderGeometry(BURETTE_DIMS.radiusTop, BURETTE_DIMS.radiusBottom, BURETTE_DIMS.height, 20, 1, true), glassMat);
   tube.position.y = 2.15;
   const scaleMat = new THREE.MeshBasicMaterial({ map: buretteScaleTexture(THREE, benchTheme), transparent: true, side: THREE.DoubleSide });
   const scale = new THREE.Mesh(
-    new THREE.CylinderGeometry(BURETTE_DIMS.scaleSleeveRadius, BURETTE_DIMS.scaleSleeveRadius, BURETTE_DIMS.scaleSleeveHeight, 32, 1, true),
+    new THREE.CylinderGeometry(BURETTE_DIMS.scaleSleeveRadius, BURETTE_DIMS.scaleSleeveRadius, BURETTE_DIMS.scaleSleeveHeight, 20, 1, true),
     scaleMat,
   );
   scale.position.y = 2.15;
@@ -193,9 +197,9 @@ export async function initBench3D(container, { onSelect = () => {}, onError = ()
   // Conical flask (lathe profile) + liquid
   const flaskGroup = new THREE.Group();
   const profile = FLASK_PROFILE.map(([radius, height]) => new THREE.Vector2(radius, height));
-  const flaskGlass = new THREE.Mesh(new THREE.LatheGeometry(profile, 40), glassMat);
+  const flaskGlass = new THREE.Mesh(new THREE.LatheGeometry(profile, 28), glassMat);
   const flaskLiquidMat = new THREE.MeshStandardMaterial({ color: 0xf0f8ff, transparent: true, opacity: 0.45, roughness: 0.15 });
-  const flaskLiquid = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.4, 1, 32), flaskLiquidMat);
+  const flaskLiquid = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.4, 1, 24), flaskLiquidMat);
   flaskGroup.add(flaskGlass, flaskLiquid);
   flaskGroup.position.set(-0.62, 0, 0);
   flaskGroup.userData.apparatus = 'flask';
@@ -246,6 +250,19 @@ export async function initBench3D(container, { onSelect = () => {}, onError = ()
     labelSprites.push(label);
   }
 
+  // Hover ring: shows which apparatus the virtual hand is over, so the
+  // user can see what closing the hand will grab (v1.0.4).
+  const hoverRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.52, 0.025, 8, 40),
+    new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.95 }),
+  );
+  hoverRing.rotation.x = Math.PI / 2;
+  hoverRing.position.y = 0.03;
+  hoverRing.visible = false;
+  scene.add(hoverRing);
+  const apparatusGroups = { flask: flaskGroup, burette, tap: burette, pipette, indicator: indicatorBottle, 'wash-bottle': washBottle };
+  const apparatusHomes = new Map(Object.entries(apparatusGroups).map(([id, g]) => [id, g.position.clone()]));
+
   function setTheme(theme) {
     benchTheme = theme === 'dark' ? 'dark' : 'light';
     const pal = BENCH3D_THEMES[benchTheme];
@@ -283,16 +300,21 @@ export async function initBench3D(container, { onSelect = () => {}, onError = ()
     if (selected) selected.traverse((o) => { if (o.material?.emissive) o.material.emissive.setHex(0x16405e); });
     onSelect(obj?.userData.apparatus ?? null);
   }
-  // Flask pointer-drag with inertia + liquid slosh. Dragging the flask in a
-  // circle counts as swirling (reported through onFlaskDrag); on release the
-  // flask springs home with decaying velocity and the liquid keeps sloshing.
+  // Touch + mouse pointer control (v1.0.5): press-drag-release moves any
+  // movable apparatus (flask, pipette, indicator bottle, wash bottle)
+  // with the same grab feedback as hand mode; a tap/click selects; press
+  // and hold the burette/tap to run titrant, let go to stop. A mostly
+  // vertical finger drag still scrolls the page; sideways drags on empty
+  // bench still orbit. Dragging the flask in a circle counts as swirling.
   const dragPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
   const dragPoint = new THREE.Vector3();
   const drag = {
-    active: false, offset: new THREE.Vector3(), velocity: new THREE.Vector2(),
+    active: false, id: null, group: null, home: null,
+    offset: new THREE.Vector3(), velocity: new THREE.Vector2(),
     lastPos: new THREE.Vector2(), lastTime: 0, angleAccum: 0, lastAngle: null,
     slosh: new THREE.Vector2(), sloshVel: new THREE.Vector2(),
   };
+  let candidate = null; // press not yet decided: tap, drag, scroll or tap-hold
   function pointerToBench(event) {
     const rect = renderer.domElement.getBoundingClientRect();
     pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
@@ -300,69 +322,139 @@ export async function initBench3D(container, { onSelect = () => {}, onError = ()
     raycaster.setFromCamera(pointer, camera);
     return raycaster.ray.intersectPlane(dragPlane, dragPoint) ? dragPoint : null;
   }
-  renderer.domElement.addEventListener('pointerdown', (event) => {
+  function pickApparatus(event) {
     const rect = renderer.domElement.getBoundingClientRect();
     pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
     pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
     raycaster.setFromCamera(pointer, camera);
     const hits = raycaster.intersectObjects(selectables, true);
-    if (hits.length) {
-      let obj = hits[0].object;
-      while (obj && !obj.userData.apparatus) obj = obj.parent;
-      setSelected(obj);
-      if (obj === flaskGroup) {
-        const p = pointerToBench(event);
-        if (p) {
-          drag.active = true;
-          controls.enabled = false;
-          drag.offset.copy(flaskGroup.position).sub(p);
-          drag.lastPos.set(flaskGroup.position.x, flaskGroup.position.y);
-          drag.lastTime = performance.now();
-          drag.angleAccum = 0; drag.lastAngle = null;
-          renderer.domElement.setPointerCapture?.(event.pointerId);
-          onFlaskDrag({ phase: 'start' });
-        }
-      }
+    if (!hits.length) return null;
+    let obj = hits[0].object;
+    while (obj && !obj.userData.apparatus) obj = obj.parent;
+    return obj;
+  }
+  function emitDrag(phase, extra = {}) {
+    const payload = {
+      phase, id: drag.id, pointerType: candidate?.pointerType ?? 'mouse',
+      scene: drag.group ? { x: drag.group.position.x, y: drag.group.position.y, z: drag.group.position.z } : null,
+      ...extra,
+    };
+    onApparatusDrag(payload);
+    if (drag.id === 'flask') {
+      onFlaskDrag({
+        phase,
+        x: drag.group ? drag.group.position.x - flaskHome.x : 0,
+        y: drag.group ? drag.group.position.y : 0,
+        velocity: { x: drag.velocity.x, y: drag.velocity.y },
+      });
     }
+  }
+  function startDrag(event) {
+    const p = pointerToBench(event);
+    if (!p || !candidate) return false;
+    drag.active = true;
+    drag.id = candidate.id;
+    drag.group = candidate.group;
+    drag.home = apparatusHomes.get(drag.id)?.clone() ?? drag.group.position.clone();
+    controls.enabled = false;
+    drag.offset.copy(drag.group.position).sub(p);
+    drag.lastPos.set(drag.group.position.x, drag.group.position.y);
+    drag.lastTime = performance.now();
+    drag.angleAccum = 0; drag.lastAngle = null;
+    drag.velocity.set(0, 0);
+    renderer.domElement.setPointerCapture?.(event.pointerId);
+    renderer.domElement.style.cursor = 'grabbing';
+    emitDrag('start');
+    return true;
+  }
+  renderer.domElement.addEventListener('pointerdown', (event) => {
+    const obj = pickApparatus(event);
+    if (!obj) return;
+    setSelected(obj);
+    const id = obj.userData.apparatus;
+    candidate = {
+      id, group: obj, pointerId: event.pointerId,
+      pointerType: event.pointerType || 'mouse',
+      startX: event.clientX, startY: event.clientY,
+      tapHold: id === 'burette',
+    };
+    if (candidate.tapHold) onTapHold({ phase: 'start', pointerType: candidate.pointerType });
   });
   renderer.domElement.addEventListener('pointermove', (event) => {
-    if (!drag.active) return;
+    if (!drag.active && candidate && event.pointerId === candidate.pointerId) {
+      const decision = dragDecision({
+        pointerType: candidate.pointerType,
+        dx: event.clientX - candidate.startX,
+        dy: event.clientY - candidate.startY,
+      });
+      if (decision === 'scroll') {
+        if (candidate.tapHold) onTapHold({ phase: 'end', pointerType: candidate.pointerType });
+        candidate = null;
+        return;
+      }
+      if (decision === 'drag') {
+        if (candidate.tapHold || !isMovable(candidate.id)) {
+          // Dragging away from the burette means orbit, not titrant.
+          if (candidate.tapHold) onTapHold({ phase: 'end', pointerType: candidate.pointerType });
+          candidate = null;
+          return;
+        }
+        if (!startDrag(event)) { candidate = null; return; }
+      } else {
+        return; // still a possible tap/click
+      }
+    }
+    if (!drag.active) {
+      // Mouse hover affordance: grab cursor over movable apparatus.
+      if (event.pointerType === 'mouse') {
+        const obj = pickApparatus(event);
+        renderer.domElement.style.cursor = obj && isMovable(obj.userData.apparatus) ? 'grab' : '';
+      }
+      return;
+    }
     const p = pointerToBench(event);
     if (!p) return;
     const now = performance.now();
-    const targetX = THREE.MathUtils.clamp(p.x + drag.offset.x, flaskHome.x - 1.4, flaskHome.x + 1.4);
-    const targetY = THREE.MathUtils.clamp(p.y + drag.offset.y, 0, 1.1);
+    const wanted = clampDragPosition(
+      { x: p.x + drag.offset.x, y: p.y + drag.offset.y, z: drag.group.position.z },
+      drag.home,
+    );
     const dt = Math.max(8, now - drag.lastTime);
-    drag.velocity.set((targetX - drag.lastPos.x) / dt * 16, (targetY - drag.lastPos.y) / dt * 16);
-    drag.lastPos.set(targetX, targetY);
+    drag.velocity.set((wanted.x - drag.lastPos.x) / dt * 16, (wanted.y - drag.lastPos.y) / dt * 16);
+    drag.lastPos.set(wanted.x, wanted.y);
     drag.lastTime = now;
-    flaskGroup.position.x = targetX;
-    flaskGroup.position.y = targetY;
-    // Circular drag accumulates swirl rotations.
-    const angle = Math.atan2(targetY - 0.35, targetX - flaskHome.x);
-    if (drag.lastAngle != null) {
-      let delta = angle - drag.lastAngle;
-      if (delta > Math.PI) delta -= 2 * Math.PI;
-      if (delta < -Math.PI) delta += 2 * Math.PI;
-      drag.angleAccum += delta;
-      if (Math.abs(drag.angleAccum) >= Math.PI) {
-        drag.angleAccum = 0;
-        onFlaskDrag({ phase: 'swirl' });
+    drag.group.position.x = wanted.x;
+    drag.group.position.y = wanted.y;
+    if (drag.id === 'flask') {
+      const angle = Math.atan2(wanted.y - 0.35, wanted.x - flaskHome.x);
+      const delta = swirlDelta(drag.lastAngle, angle);
+      if (delta) {
+        drag.angleAccum += delta;
+        if (Math.abs(drag.angleAccum) >= Math.PI) {
+          drag.angleAccum = 0;
+          emitDrag('swirl');
+        }
       }
+      drag.lastAngle = angle;
+      drag.sloshVel.x += drag.velocity.x * 0.02;
+      drag.sloshVel.y += drag.velocity.y * 0.02;
     }
-    drag.lastAngle = angle;
-    drag.sloshVel.x += drag.velocity.x * 0.02;
-    drag.sloshVel.y += drag.velocity.y * 0.02;
-    onFlaskDrag({ phase: 'move', x: targetX - flaskHome.x, y: targetY });
+    emitDrag('move');
   });
-  function endDrag() {
-    if (!drag.active) return;
-    drag.active = false;
-    controls.enabled = true;
-    onFlaskDrag({ phase: 'end', velocity: { x: drag.velocity.x, y: drag.velocity.y } });
+  function endPointer(event) {
+    if (candidate && event.pointerId === candidate.pointerId && candidate.tapHold && !drag.active) {
+      onTapHold({ phase: 'end', pointerType: candidate.pointerType });
+    }
+    if (drag.active) {
+      emitDrag('end', { velocity: { x: drag.velocity.x, y: drag.velocity.y } });
+      drag.active = false;
+      controls.enabled = true;
+      renderer.domElement.style.cursor = '';
+    }
+    if (candidate && event.pointerId === candidate.pointerId) candidate = null;
   }
-  renderer.domElement.addEventListener('pointerup', endDrag);
-  renderer.domElement.addEventListener('pointercancel', endDrag);
+  renderer.domElement.addEventListener('pointerup', endPointer);
+  renderer.domElement.addEventListener('pointercancel', endPointer);
 
   let lastVolume = 0;
   let frames = 0;
@@ -381,6 +473,16 @@ export async function initBench3D(container, { onSelect = () => {}, onError = ()
     const h = container.clientHeight || 440;
     renderer.setSize(w, h);
     camera.aspect = w / h;
+    // Portrait phones (v1.0.4): pull the camera back and widen the view
+    // so the whole bench - flask, burette, pipette, indicator - is on
+    // screen where the grab zones expect it, not cropped off the edges.
+    if (camera.aspect < 1) {
+      camera.fov = 58;
+      camera.position.set(3.2, 3.1, 7.6);
+    } else {
+      camera.fov = 42;
+      camera.position.set(3.4, 2.6, 5.2);
+    }
     camera.updateProjectionMatrix();
   }
   resize();
@@ -413,17 +515,41 @@ export async function initBench3D(container, { onSelect = () => {}, onError = ()
     }
     lastVolume = vm.state.volumeAddedCm3;
 
-    // Hand interaction: flask follows the grab, tilts on pour, wobbles on swirl.
-    // Pointer drag owns the flask while active (handled in animate()).
-    if (drag.active) {
+    // Hand interaction (v1.0.4): the held apparatus follows the virtual
+    // hand and stays where it is released. Nothing springs it home while
+    // the hand holds it - that fight was why the flask never moved.
+    if (drag.active && drag.id === 'flask') {
       flaskGroup.rotation.z = THREE.MathUtils.clamp(-drag.velocity.x * 0.04, -0.5, 0.5);
+    } else if (interaction.held?.id && interaction.held.scene) {
+      const group = apparatusGroups[interaction.held.id];
+      if (group && interaction.held.id !== 'tap') {
+        group.position.x = interaction.held.scene.x;
+        group.position.y = Math.max(0, interaction.held.scene.y);
+      }
+      if (interaction.held.id === 'flask') {
+        flaskGroup.rotation.z = THREE.MathUtils.degToRad(-Math.max(0, (interaction.tiltDeg ?? 0) - 12) * 0.7);
+      }
+      tap.rotation.z = interaction.held.id === 'tap' ? 0.6 : 0;
     } else if (interaction.grabbed && interaction.flaskTarget) {
       flaskGroup.position.x = flaskHome.x + interaction.flaskTarget.x;
       flaskGroup.position.y = Math.max(0, interaction.flaskTarget.y);
       flaskGroup.rotation.z = THREE.MathUtils.degToRad(-(interaction.tiltDeg ?? 0) * 0.6);
     } else {
-      flaskGroup.position.lerp(flaskHome, 0.2);
       flaskGroup.rotation.z *= 0.8;
+      tap.rotation.z = 0;
+    }
+    // Hover ring under the apparatus the virtual hand is over / holding.
+    const ringTargetId = interaction.held?.id ?? interaction.hoverId ?? null;
+    const ringGroup = ringTargetId ? apparatusGroups[ringTargetId] : null;
+    if (ringGroup) {
+      hoverRing.visible = true;
+      hoverRing.position.x = ringGroup.position.x;
+      hoverRing.position.z = ringGroup.position.z;
+      hoverRing.material.color.setHex(interaction.held?.id ? 0x7ee2a8 : 0xffd166);
+      const pulse = reducedMotion ? 1 : 1 + Math.sin(performance.now() / 220) * 0.05;
+      hoverRing.scale.setScalar(pulse);
+    } else {
+      hoverRing.visible = false;
     }
     if (interaction.swirling) swirlWobble = 1;
     if (swirlWobble > 0.01) {
@@ -438,9 +564,16 @@ export async function initBench3D(container, { onSelect = () => {}, onError = ()
   }
 
   let running = true;
+  let benchVisible = true;
+  const visibilityObserver = typeof IntersectionObserver !== 'undefined'
+    ? new IntersectionObserver((entries) => { benchVisible = entries.some((e) => e.isIntersecting); }, { threshold: 0.05 })
+    : null;
+  visibilityObserver?.observe(container);
   function animate() {
     if (!running) return;
     requestAnimationFrame(animate);
+    // Off-screen or hidden tab: skip the render entirely (battery/heat).
+    if (!benchVisible || document.hidden) return;
     controls.update();
     // Ease liquid colour + levels toward engine targets.
     const ease = reducedMotion ? 1 : 0.08;
@@ -451,12 +584,12 @@ export async function initBench3D(container, { onSelect = () => {}, onError = ()
     meniscus.position.y = 0.92 + buretteLiquid.scale.y;
     flaskLiquid.scale.y += (flaskTargetScaleY - flaskLiquid.scale.y) * (reducedMotion ? 1 : 0.25);
     flaskLiquid.position.y = flaskLiquid.scale.y / 2 + 0.02;
-    // Drag release: spring home with inertia; liquid sloshes on a spring.
-    if (!drag.active) {
-      flaskGroup.position.x += drag.velocity.x * 0.016;
-      flaskGroup.position.y += drag.velocity.y * 0.016;
+    // Drag release: inertia decays in place; the flask stays where it was
+    // put (no spring home fighting the hand, v1.0.4).
+    if (!drag.active && drag.id === 'flask') {
+      flaskGroup.position.x = THREE.MathUtils.clamp(flaskGroup.position.x + drag.velocity.x * 0.016, flaskHome.x - 1.6, flaskHome.x + 2.2);
+      flaskGroup.position.y = THREE.MathUtils.clamp(flaskGroup.position.y + drag.velocity.y * 0.016, 0, 1.2);
       drag.velocity.multiplyScalar(0.9);
-      flaskGroup.position.lerp(flaskHome, reducedMotion ? 1 : 0.06);
     }
     drag.sloshVel.x += (-drag.slosh.x * 0.08) - drag.sloshVel.x * 0.06;
     drag.sloshVel.y += (-drag.slosh.y * 0.08) - drag.sloshVel.y * 0.06;
@@ -490,6 +623,18 @@ export async function initBench3D(container, { onSelect = () => {}, onError = ()
     setSelectedByName(name) {
       const obj = selectables.find((o) => o.userData.apparatus === name);
       if (obj) setSelected(obj);
+    },
+    setApparatusHome(id) {
+      const group = apparatusGroups[id];
+      const home = apparatusHomes.get(id);
+      if (group && home) group.position.copy(home);
+    },
+    resetPositions() {
+      for (const [id, group] of Object.entries(apparatusGroups)) {
+        const home = apparatusHomes.get(id);
+        if (home) group.position.copy(home);
+      }
+      flaskGroup.rotation.set(0, 0, 0);
     },
     dispose() {
       running = false;

@@ -105,9 +105,9 @@ export async function startCamera(videoEl, deviceId = undefined) {
   const stream = await navigator.mediaDevices.getUserMedia({
     video: {
       ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
-      // 960x540 is plenty for hand landmarks and far kinder to low-end
-      // phones than 720p: faster tracking, less heat, smoother gestures.
-      width: { ideal: 960 }, height: { ideal: 540 }, frameRate: { ideal: 30, max: 30 },
+      // 640x480 maximum: landmarks need no more, and on a low-end phone
+      // every extra pixel is inference time, heat and hanging (v1.0.4).
+      width: { ideal: 640, max: 640 }, height: { ideal: 480, max: 480 }, frameRate: { ideal: 30, max: 30 },
       facingMode: 'user',
     },
     audio: false,
@@ -219,6 +219,66 @@ export function drawGhostHand(ctx, landmarks, width, height, { grabbed = false, 
   const tip = px(landmarks[8]);
   ctx.strokeStyle = grabbed ? '#ffd166' : '#7ee2a8';
   ctx.beginPath(); ctx.arc(tip.x, tip.y, grabbed ? 7 : 5, 0, Math.PI * 2); ctx.stroke();
+}
+
+// Small virtual hand drawn over the bench (Prince's v1.0.4 spec): a palm
+// with five fingers that follows the real hand at bench position (cx, cy),
+// fingers visibly closing on grab and opening on release because it is
+// drawn from the live landmarks. Only the hand shape is drawn - never
+// camera pixels, face or body.
+export function drawVirtualHand(ctx, landmarks, cx, cy, sizePx, { grabbed = false } = {}) {
+  if (!landmarks || landmarks.length < 21) return;
+  const palmIds = [0, 5, 9, 13, 17];
+  const centre = palmIds.reduce(
+    (acc, id) => ({ x: acc.x + landmarks[id].x / palmIds.length, y: acc.y + landmarks[id].y / palmIds.length }),
+    { x: 0, y: 0 },
+  );
+  // Scale so wrist-to-middle-fingertip spans about sizePx when open.
+  const span = Math.max(0.05, Math.hypot(landmarks[12].x - landmarks[0].x, landmarks[12].y - landmarks[0].y));
+  const scale = sizePx / Math.max(span, 0.14);
+  const px = (p) => ({
+    x: cx - (p.x - centre.x) * scale, // mirrored: moves with the user's hand
+    y: cy + (p.y - centre.y) * scale,
+  });
+  const skin = grabbed ? 'rgba(255,196,110,0.95)' : 'rgba(244,194,150,0.95)';
+  const outline = grabbed ? '#b97a1e' : '#9a6a44';
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  // Fingers first (thick tapered capsules), palm over their bases.
+  const fingers = [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16], [17, 18, 19, 20]];
+  fingers.forEach((finger, fi) => {
+    const baseWidth = sizePx * (fi === 0 ? 0.17 : 0.145);
+    for (let i = 1; i < finger.length; i += 1) {
+      const a = px(landmarks[finger[i - 1]]);
+      const b = px(landmarks[finger[i]]);
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = baseWidth * (1 - i * 0.16) + 2.5;
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      ctx.strokeStyle = skin;
+      ctx.lineWidth = baseWidth * (1 - i * 0.16);
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    }
+    const tip = px(landmarks[finger[finger.length - 1]]);
+    ctx.fillStyle = skin;
+    ctx.beginPath(); ctx.arc(tip.x, tip.y, baseWidth * 0.34, 0, Math.PI * 2); ctx.fill();
+  });
+  // Palm.
+  ctx.beginPath();
+  palmIds.forEach((id, i) => {
+    const p = px(landmarks[id]);
+    if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+  });
+  ctx.closePath();
+  ctx.fillStyle = skin;
+  ctx.fill();
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+  if (grabbed) {
+    ctx.strokeStyle = 'rgba(255,209,102,0.9)';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(cx, cy, sizePx * 0.62, 0, Math.PI * 2); ctx.stroke();
+  }
 }
 
 export function measureMeanLuma(videoEl, sampleCanvas) {

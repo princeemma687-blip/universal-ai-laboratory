@@ -103,6 +103,35 @@ export function pinchRatio(landmarks) {
   return scale > 0 ? pinchDistance(landmarks) / scale : Infinity;
 }
 
+// How closed the hand is, 0 (open palm) to 1 (tight fist / firm pinch).
+// Combines finger curl (fingertips drawn toward the wrist) with pinch
+// (thumb tip to index tip), so either a fist or a pinch reads as "grab"
+// and an open palm reads as "release" (Prince's v1.0.4 spec).
+export function fingerCurls(landmarks) {
+  const wrist = landmarks[LANDMARK.wrist];
+  const scale = handScale(landmarks) || 1;
+  const fingers = [
+    [LANDMARK.indexTip, LANDMARK.indexMcp],
+    [LANDMARK.middleTip, LANDMARK.middleMcp],
+    [LANDMARK.ringTip, 13],
+    [LANDMARK.pinkyTip, 17],
+  ];
+  return fingers.map(([tip, mcp]) => {
+    const reach = (distance(wrist, landmarks[tip]) - distance(wrist, landmarks[mcp])) / scale;
+    // Extended finger reach ~1.0-1.3 hand-scales past the knuckle;
+    // curled fingertip folds back to ~0 or below.
+    return Math.max(0, Math.min(1, 1 - reach / 1.05));
+  });
+}
+
+export function handClosedAmount(landmarks) {
+  if (!landmarks || landmarks.length < 21) return 0;
+  const curls = fingerCurls(landmarks);
+  const curlMean = curls.reduce((a, b) => a + b, 0) / curls.length;
+  const pinchClosed = Math.max(0, Math.min(1, 1 - pinchRatio(landmarks) / 0.75));
+  return Math.max(curlMean, pinchClosed * 0.92);
+}
+
 // Hand tilt: angle of wrist→middle-MCP against straight up (image y is down,
 // so an upright hand points to smaller y). 0° = fingers up, 90° = sideways.
 export function handTiltDeg(landmarks) {

@@ -5,21 +5,23 @@
 
 import { createBenchController, PRESETS, PROCEDURE_STEPS, drawBench } from './bench.js';
 import { SUBSTANCES, INDICATORS, SAFETY_REFUSAL } from './engine.js';
-import { createGestureRecognizer, gestureOptionsForSensitivity } from './gestures.js';
+import { createOneEuroLandmarkSmoother, handCenter, handClosedAmount, handTiltDeg } from './gestures.js';
+import { createGrabController, createHandGuide, createHandPredictor, handToBench, benchToScene, apparatusById } from './handcontrol.js';
 import {
   RUBRIC_DIMENSIONS, defaultRubricWeights, validateRubricWeights, applyRubricWeights,
   mapBenchRubricToDimensions, createAssignment, parseAssignmentCode,
   importStudentSessions, scoreReflection, classificationLabels,
 } from './teacher.js';
-import { VOICE_COMMANDS, parseVoiceCommand, createVoiceControl } from './voice.js';
+import { VOICE_COMMANDS, parseVoiceCommand, createVoiceControl, voiceSupportInfo, voiceErrorMessage } from './voice.js';
+import { apparatusName, grabFeedback, releaseFeedback, sceneToBench, isOverFlask, dragDecision } from './pointer.js';
 import { parseQuestion, buildSessionInput } from './parser.js';
 import { buildStateSnapshot, askCopilot, fallbackHint, DEFAULT_COPILOT_ENDPOINT } from './copilot.js';
 import {
-  MEDIAPIPE_URLS, listCameras, startCamera, loadHandLandmarker, drawGhostHand,
+  listCameras, startCamera, loadHandLandmarker, drawGhostHand, drawVirtualHand,
   measureMeanLuma, estimateLighting, trackingConfidence, createCalibration,
-  mapToBench, flaskOffsetFromHand, smoothLandmarks,
 } from './handtracking.js';
 import { initBench3D, meniscusRule } from './bench3d.js';
+import { createIssueLog, APP_VERSION } from './report.js';
 import {
   normalizeTheme, nextTheme, normalizeScreen, normalizeLayout,
   visiblePanelsFor, canvasPalette, THEME_META_COLORS,
@@ -30,6 +32,93 @@ import {
 } from './firebase.js';
 
 const $ = (id) => document.getElementById(id);
+const issueLog = createIssueLog();
+issueLog.event(`App started (version ${APP_VERSION})`);
+let lastProblemNoticeMs = 0;
+function showProblemNotice() {
+  const now = Date.now();
+  if (now - lastProblemNoticeMs < 20000) return;
+  lastProblemNoticeMs = now;
+  const notice = $('problem-notice');
+  if (notice) notice.hidden = false;
+}
+window.addEventListener('error', (e) => {
+  issueLog.error(e.error ?? e.message, 'window error');
+  showProblemNotice();
+});
+window.addEventListener('unhandledrejection', (e) => {
+  issueLog.error(e.reason, 'unhandled promise rejection');
+  showProblemNotice();
+});
+// Hang detection: a long gap between animation frames while the page is
+// visible means the app froze; log it and offer the report.
+let lastFrameMs = performance.now();
+const appStartMs = performance.now();
+function hangMonitor(now) {
+  const gap = now - lastFrameMs;
+  lastFrameMs = now;
+  // Startup (first paint + bench build) is legitimately slow on low-end
+  // laptops; only count freezes after the app has settled.
+  if (!document.hidden && gap > 1500 && now - appStartMs > 8000) {
+    issueLog.log('hang', `App froze for about ${(gap / 1000).toFixed(1)} seconds (screen: ${document.body?.dataset?.screen ?? 'unknown'}, hand control: ${handLoopRunning ? 'on' : 'off'})`);
+    showProblemNotice();
+  }
+  requestAnimationFrame(hangMonitor);
+}
+requestAnimationFrame(hangMonitor);
+
+function buildProblemReport() {
+  const vm = controller.viewModel();
+  return issueLog.buildReport({
+    version: APP_VERSION,
+    device: {
+      userAgent: navigator.userAgent,
+      screen: `${window.screen?.width ?? '?'}x${window.screen?.height ?? '?'} (window ${window.innerWidth}x${window.innerHeight})`,
+      language: navigator.language,
+    },
+    state: {
+      screen: document.body?.dataset?.screen,
+      layout: document.body?.dataset?.layout,
+      'hand control': handLoopRunning ? 'on' : 'off',
+      'tracking fps': handLoopRunning ? handFps : null,
+      '3D fps': bench3d?.fps,
+      'grabbed item': interaction.held?.id ?? 'none',
+      'practical step': vm.currentStep ?? 'complete',
+      'titrant added cm3': vm.state.volumeAddedCm3.toFixed(2),
+      'endpoint reached': vm.state.endpointReached ? 'yes' : 'no',
+      'titres recorded': vm.recordedTitres.length,
+    },
+  });
+}
+
+function openReportPanel() {
+  const panel = $('report-panel');
+  const text = $('report-text');
+  if (!panel || !text) return;
+  text.value = buildProblemReport();
+  panel.hidden = false;
+  panel.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'center' });
+}
+
+async function copyProblemReport() {
+  const text = $('report-text');
+  if (!text) return;
+  text.value = buildProblemReport();
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(text.value);
+    copied = true;
+  } catch {
+    text.focus();
+    text.select();
+    try { copied = document.execCommand('copy'); } catch { copied = false; }
+  }
+  setText('report-copy-status', copied
+    ? 'Report copied. Paste it in your message and send it.'
+    : 'Copy did not work here. Long-press the report text, select all, and copy it.');
+  issueLog.event(copied ? 'Problem report copied' : 'Problem report copy failed, manual select offered');
+}
+
 const controller = createBenchController(PRESETS[1]); // ethanoic default demo
 
 let bench3d = null;
@@ -42,7 +131,16 @@ let calibrating = false;
 let landmarker = null;
 let cameraStream = null;
 let handLoopRunning = false;
-let recognizer = createGestureRecognizer();
+let grabController = createGrabController();
+let handGuide = null;
+let handPredictor = createHandPredictor();
+let landmarkSmoother = createOneEuroLandmarkSmoother();
+let lastHandFeedback = '';
+let detectIntervalMs = 40;
+let lastFullRenderMs = 0;
+let lastLumaMs = 0;
+let lastDetectTs = 0;
+let handWasSeen = false;
 let smoothedLandmarks = null;
 let lastVideoTime = -1;
 let handFrames = 0;
@@ -60,6 +158,8 @@ let handTrail = [];
 let pinchRipples = [];
 let recording = null;
 let voiceControl = null;
+let heldByInput = null; // { id, source: 'voice' | 'pointer' }
+let tapHoldTimer = null;
 let companionSession = null;
 let cloud = null;
 let cloudUser = null;
@@ -329,7 +429,7 @@ function render() {
   if (use3D && bench3d) bench3d.update(vm, interaction);
   else {
     const canvas = $('bench-canvas');
-    if (canvas) drawBench(canvas.getContext('2d'), vm, canvas.width, canvas.height, currentTheme);
+    if (canvas) drawBench(canvas.getContext('2d'), vm, canvas.width, canvas.height, currentTheme, interaction.flaskOffset2d ?? { x: 0, y: 0 });
   }
   drawMeniscus(vm);
   drawPhCurve(vm);
@@ -418,6 +518,8 @@ function drawSparkline() {
 }
 
 function afterAction(result) {
+  const vmAfter = controller.viewModel();
+  issueLog.event(`Practical: step=${vmAfter.currentStep ?? 'complete'}, titrant=${vmAfter.state.volumeAddedCm3.toFixed(2)} cm3, endpoint=${vmAfter.state.endpointReached ? 'yes' : 'no'}, titres=${vmAfter.recordedTitres.length}`);
   const interventions = [];
   if (result?.intervention) interventions.push(result.intervention);
   if (result?.interventions) interventions.push(...result.interventions);
@@ -545,10 +647,6 @@ async function ensureLandmarker() {
   return landmarker;
 }
 
-function makeRecognizer() {
-  return createGestureRecognizer(gestureOptionsForSensitivity(Number($('sensitivity-range')?.value ?? 1)));
-}
-
 async function buildSources(mode) {
   const primary = $('camera-video');
   const secondary = $('camera-video-2');
@@ -597,11 +695,15 @@ async function startHandTracking() {
     setText('hand-status', mode === 'device' ? 'Starting camera…' : 'Starting tracking source…');
     activeSources = await buildSources(mode);
     await ensureLandmarker();
-    recognizer = makeRecognizer();
+    grabController = createGrabController({ closeThreshold: Math.max(0.38, Math.min(0.72, 0.62 - 0.12 * Number($('sensitivity-range')?.value ?? 1))) });
+    handPredictor = createHandPredictor();
+    landmarkSmoother = createOneEuroLandmarkSmoother();
+    ensureGuide();
     handTrail = []; pinchRipples = [];
     handLoopRunning = true;
     setLed('led-camera', 'on');
-    setText('hand-status', 'Gesture control live. Pinch to grab the flask, circle to swirl, tilt to pour, point to select. No video of you is shown — your hand moves the apparatus directly. Touch always works too.');
+    setText('hand-status', 'Hand control live. A small hand on the bench follows your hand: close your hand to grab apparatus, open it to release. No video of you is shown. Touch always works too.');
+    handGuide.sayPrompt();
     updateGesturePill(true);
     handLoop();
   } catch (err) {
@@ -613,6 +715,7 @@ async function startHandTracking() {
 
 function stopHandTracking() {
   handLoopRunning = false;
+  issueLog.event('Hand control stopped');
   cameraStream?.getTracks().forEach((t) => t.stop());
   cameraStream = null;
   for (const s of activeSources) { try { s.video.pause(); } catch { /* ignore */ } }
@@ -623,109 +726,176 @@ function stopHandTracking() {
   updateGesturePill(false);
   const ghost = $('ghost-canvas');
   if (ghost) drawGhostHand(ghost.getContext('2d'), null, ghost.width, ghost.height, { dark: currentTheme === 'dark' });
+  clearHandOverlay();
+  setHandFeedback('');
+  interaction = { grabbed: false, flaskTarget: null, tiltDeg: 0, swirling: false, selected: interaction.selected, held: null, hoverId: null };
   render();
 }
 
 let lastDetectMs = 0;
+
+function setHandFeedback(message) {
+  if (message === lastHandFeedback) return;
+  lastHandFeedback = message;
+  if (message) issueLog.event(`Hand: ${message}`);
+  const el = $('hand-feedback');
+  if (el) { el.textContent = message; el.hidden = !message; }
+  setText('gesture-pill-text', message || 'Hand control live');
+}
+
+function clearHandOverlay() {
+  const overlay = $('hand-overlay');
+  if (overlay) overlay.getContext('2d').clearRect(0, 0, overlay.width, overlay.height);
+}
+
+function drawHandOverlay(landmarks, benchPos, { grabbed = false, hoverId = null } = {}) {
+  const overlay = $('hand-overlay');
+  const stage = $('bench-stage');
+  if (!overlay || !stage) return;
+  const w = stage.clientWidth;
+  const h = stage.clientHeight;
+  if (!w || !h) return;
+  if (overlay.width !== w || overlay.height !== h) { overlay.width = w; overlay.height = h; }
+  const ctx = overlay.getContext('2d');
+  ctx.clearRect(0, 0, w, h);
+  if (!landmarks || !benchPos) return;
+  // Hover ring + name so the user sees what closing the hand will grab.
+  if (hoverId && !grabbed) {
+    const a = apparatusById(hoverId);
+    const pos = grabController.positionOf(hoverId);
+    ctx.strokeStyle = 'rgba(255,209,102,0.95)';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(pos.x * w, pos.y * h, Math.min(w, h) * 0.11, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = 'rgba(8,24,44,0.85)';
+    ctx.font = '600 13px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    const label = a?.name ?? hoverId;
+    const tw = ctx.measureText(label).width + 16;
+    ctx.beginPath(); ctx.roundRect(pos.x * w - tw / 2, pos.y * h - Math.min(w, h) * 0.11 - 30, tw, 22, 11); ctx.fill();
+    ctx.fillStyle = '#ffd166';
+    ctx.fillText(label, pos.x * w, pos.y * h - Math.min(w, h) * 0.11 - 15);
+    ctx.textAlign = 'left';
+  }
+  drawVirtualHand(ctx, landmarks, benchPos.x * w, benchPos.y * h, Math.min(w, h) * 0.34, { grabbed });
+}
+
+// Hand loop (v1.0.4 performance): inference is the expensive step, so it
+// runs at an adaptive rate (about 25 fps, slower if the phone struggles),
+// frames are skipped never queued, and a tracking frame no longer
+// triggers a full app render - only the bench scene, the virtual hand
+// and changed feedback text update. Full render happens on actions.
 function handLoop() {
   if (!handLoopRunning || !landmarker) return;
-  const ghost = $('ghost-canvas');
   const now = performance.now();
-  // Frame pacing for low-end phones: tracking at most ~30 times a second
-  // keeps gestures smooth without heating the phone or starving the bench.
-  if (now - lastDetectMs < 30) { requestAnimationFrame(handLoop); return; }
+  if (now - lastDetectMs < detectIntervalMs) { requestAnimationFrame(handLoop); return; }
   lastDetectMs = now;
-  const detections = [];
-  let anyFrame = false;
-  for (const source of activeSources) {
-    const video = source.video;
-    if (video.readyState >= 2 && video.currentTime !== source.lastTime) {
-      source.lastTime = video.currentTime;
-      anyFrame = true;
-      const result = landmarker.detectForVideo(video, now);
-      const landmarks = result?.landmarks?.[0] ?? null;
-      const handedness = result?.handedness?.[0]?.[0]?.score ?? null;
-      const conf = trackingConfidence(landmarks, handedness);
-      detections.push({ id: source.id, landmarks, confidence: conf.score, handedness, timestampMs: now });
+  const source = activeSources[0];
+  const video = source?.video;
+  if (!video || video.readyState < 2 || video.currentTime === source.lastTime) {
+    requestAnimationFrame(handLoop);
+    return;
+  }
+  source.lastTime = video.currentTime;
+  const ts = Math.max(now, lastDetectTs + 1);
+  lastDetectTs = ts;
+  const detectStart = performance.now();
+  let landmarks = null;
+  let handedness = null;
+  try {
+    const result = landmarker.detectForVideo(video, ts);
+    landmarks = result?.landmarks?.[0] ?? null;
+    handedness = result?.handedness?.[0]?.[0]?.score ?? null;
+  } catch { landmarks = null; }
+  const detectMs = performance.now() - detectStart;
+  // Adapt: keep inference under half the frame budget on slow phones.
+  detectIntervalMs = Math.max(40, Math.min(90, detectMs * 1.8));
+
+  const smoothed = landmarks ? landmarkSmoother.update(landmarks, ts) : (landmarkSmoother.reset(), null);
+  smoothedLandmarks = smoothed;
+  const seen = Boolean(smoothed);
+  const benchPos = seen ? handPredictor.update(handToBench(handCenter(smoothed), calibration), ts) : (handPredictor.reset(), null);
+  const closedAmount = seen ? handClosedAmount(smoothed) : 0;
+  const tiltDeg = seen ? handTiltDeg(smoothed) : 0;
+
+  if (seen !== handWasSeen) {
+    handWasSeen = seen;
+    issueLog.event(seen ? 'Hand seen by camera' : 'Hand lost from camera view');
+  }
+  const g = grabController.update({ pos: benchPos, closedAmount, seen, nowMs: ts });
+  for (const event of g.events) {
+    if (event.type === 'grabbed') {
+      setHandFeedback(`You have grabbed the ${event.name}. Open your hand to release it.`);
+      handGuide?.handleGrab(event.id);
+      bench3d?.setSelectedByName(event.id === 'tap' ? 'burette' : event.id);
+    } else if (event.type === 'released') {
+      setHandFeedback(event.reason === 'hand_lost'
+        ? `Hand not seen - released the ${event.name}. Bring your hand back into view.`
+        : `Released the ${event.name}.`);
+      handGuide?.handleRelease(event.id, event.at, grabController.positionOf('flask'));
+    } else if (event.type === 'returned_home') {
+      bench3d?.setApparatusHome(event.id);
+    } else if (event.type === 'swirled') {
+      bench3d?.pulseSwirl();
+      handGuide?.handleSwirl();
     }
   }
-  if (anyFrame) {
-    let fused = detections[0] ?? { landmarks: null, confidence: 0 };
-    if (activeSources.length > 1 && fusionState) {
-      fused = fusionState.update(detections, { nowMs: now, maxAgeMs: 300 });
-      setText('fusion-status', fused.sourceId
-        ? `Following the ${fused.sourceId === 'primary' ? 'first' : 'second'} camera's hand`
-        : 'No hand seen by either camera yet');
-    }
-    const g = recognizer.update(fused.landmarks, now, fused.confidence);
-    smoothedLandmarks = g.landmarks;
-    for (const event of g.events) {
-      controller.handEvent(event);
-      if (event.type === 'pinch_start' && g.handCenter) pinchRipples.push({ at: g.handCenter, atMs: now });
-      if (event.type === 'flask_swirled') bench3d?.pulseSwirl();
-    }
-    pinchRipples = pinchRipples.filter((r) => now - r.atMs < 650);
-    if (g.landmarks) {
-      handTrail.push({ x: g.landmarks[8].x, y: g.landmarks[8].y });
-      if (handTrail.length > 18) handTrail.shift();
-    } else handTrail = [];
-    const mapped = g.handCenter ? mapToBench(g.handCenter, calibration) : null;
-    interaction = {
-      grabbed: g.grabbed,
-      flaskTarget: g.grabbed && mapped ? flaskOffsetFromHand(mapped) : null,
-      tiltDeg: g.tiltDeg,
-      swirling: g.swirling,
-      selected: interaction.selected,
-    };
-    if (g.pointing && g.fingertip) {
-      const m = mapToBench(g.fingertip, calibration);
-      const name = m.x < 0.45 ? 'burette' : m.y > 0.55 ? 'flask' : 'pipette';
-      interaction.selected = name;
-      bench3d?.setSelectedByName(name);
-    }
-    if (calibrating && g.handCenter) {
-      calibrationSamples.push(g.handCenter);
-      setText('calibration-status', `Calibrating… sweep your hand to the corners (${calibrationSamples.length} samples). Tap Finish calibration when done.`);
-    }
-    if (ghost) drawGhostHand(ghost.getContext('2d'), smoothedLandmarks, ghost.width, ghost.height, { grabbed: g.grabbed, trail: handTrail, ripples: pinchRipples, nowMs: now, dark: currentTheme === 'dark' });
-    updateGesturePill(true, g);
-    const conf = trackingConfidence(smoothedLandmarks, fused.handedness ?? null);
+  handGuide?.tick({
+    heldId: g.heldId,
+    speed: benchPos?.speed ?? g.speed,
+    nowMs: ts,
+    flaskPos: grabController.positionOf('flask'),
+  });
+
+  if (!seen && !g.heldId) setHandFeedback('Hand not seen - bring your hand into view, palm facing the camera.');
+  else if (seen && !g.heldId && g.hoverId) {
+    setHandFeedback(`Close your hand to grab the ${apparatusById(g.hoverId)?.name ?? g.hoverId}.`);
+  } else if (seen && !g.heldId && !g.hoverId && lastHandFeedback.startsWith('Hand not seen')) {
+    handGuide?.sayPrompt();
+  }
+
+  interaction = {
+    grabbed: Boolean(g.heldId),
+    flaskTarget: null,
+    tiltDeg,
+    swirling: false,
+    selected: g.heldId === 'tap' ? 'burette' : (g.heldId ?? g.hoverId ?? interaction.selected),
+    held: g.heldId ? { id: g.heldId, scene: benchToScene(g.heldPos) } : null,
+    hoverId: g.hoverId,
+  };
+  if (use3D && bench3d) bench3d.update(controller.viewModel(), interaction);
+  drawHandOverlay(smoothed, benchPos, { grabbed: Boolean(g.heldId), hoverId: g.hoverId });
+
+  // Camera-centre ghost view + stats only when that panel is on screen,
+  // and lighting only every 2 seconds (pixel readback is expensive).
+  const ghost = $('ghost-canvas');
+  if (ghost && ghost.offsetParent !== null) {
+    drawGhostHand(ghost.getContext('2d'), smoothed, ghost.width, ghost.height, { grabbed: Boolean(g.heldId), trail: [], ripples: [], nowMs: ts, dark: currentTheme === 'dark' });
+    const conf = trackingConfidence(smoothed, handedness);
     setText('cam-confidence', `${conf.label} (${conf.score})`);
-    setLed('led-hand', g.landmarks ? (conf.score >= 0.55 ? 'on' : 'warn') : null);
-    setText('gesture-status', `Gesture: ${g.gesture}${g.grabbed ? ' · flask grabbed' : ''}${g.pouring ? ' · pouring' : ''} · swirls: ${g.swirlRotations}`);
-    const primaryVideo = activeSources[0]?.video;
-    if (primaryVideo) {
-      const luma = measureMeanLuma(primaryVideo, $('luma-canvas'));
-      setText('cam-lighting', estimateLighting(luma).message);
+    setLed('led-hand', seen ? (conf.score >= 0.55 ? 'on' : 'warn') : null);
+    if (ts - lastLumaMs > 2000) {
+      lastLumaMs = ts;
+      setText('cam-lighting', estimateLighting(measureMeanLuma(video, $('luma-canvas'))).message);
     }
-    handFrames += 1;
-    if (now - handFpsStart >= 1000) {
-      handFps = handFrames;
-      handFrames = 0;
-      handFpsStart = now;
-      setText('cam-fps', `${handFps} fps tracking${bench3d ? ` · ${bench3d.fps} fps 3D` : ''}`);
-    }
-    render();
   }
+  handFrames += 1;
+  if (ts - handFpsStart >= 1000) {
+    handFps = handFrames;
+    handFrames = 0;
+    handFpsStart = ts;
+    setText('cam-fps', `${handFps} fps tracking${bench3d ? ` - ${bench3d.fps} fps 3D` : ''}`);
+  }
+  if (ts - lastFullRenderMs > 1000) { lastFullRenderMs = ts; render(); }
   requestAnimationFrame(handLoop);
 }
 
 // Bench gesture pill: the ONLY tracking indicator on the bench screen.
-// No self-video anywhere during a practical — gestures apply directly.
-function updateGesturePill(live, g = null) {
+// No self-video anywhere during a practical - gestures apply directly.
+function updateGesturePill(live) {
   const pill = $('gesture-pill');
   const btn = $('btn-bench-gesture');
   if (pill) pill.hidden = !live;
-  if (btn) btn.textContent = live ? '✋ Gesture control on — tap to stop' : '✋ Start gesture control';
-  if (live && g) {
-    const label = !g.landmarks ? 'Show your hand to the camera'
-      : g.grabbed ? (g.pouring ? 'Pouring…' : 'Flask grabbed — circle to swirl, tilt to pour')
-      : g.gesture === 'pinch' ? 'Pinch seen — move over the flask to grab it'
-      : g.pointing ? 'Pointing — apparatus selected'
-      : 'Hand seen — pinch to grab the flask';
-    setText('gesture-pill-text', label);
-    pill?.classList.toggle('grabbed', Boolean(g.grabbed));
-  }
+  if (btn) btn.textContent = live ? '✋ Hand control on - tap to stop' : '✋ Start hand control';
 }
 
 // Phone companion (laptop side): pairing code + QR + guest peer session.
@@ -755,6 +925,115 @@ async function startCompanionPairing() {
     await session.start();
   } catch (err) {
     status(`Pairing failed: ${err.message}. Check the phone and laptop are online, then retry. Touch and video-file sources still work.`);
+  }
+}
+
+// --- Shared action layer: hand, voice, typed, touch and mouse all drive
+// the same practical actions with the same feedback wording (v1.0.5). ---
+function ensureGuide() {
+  if (!handGuide) {
+    handGuide = createHandGuide(controller, {
+      feedback: setHandFeedback,
+      onAction: () => { render(); saveSession(); },
+      onResults: (res) => { renderResults(res); render(); saveSession(); },
+    });
+  }
+  return handGuide;
+}
+
+function finishAndScore() {
+  renderResults(controller.results());
+  render();
+  saveSession();
+  void cloud?.saveResult(serializeResultForCloud(controller.exportSession()));
+  applyScreen('results');
+}
+
+function grabByInput(id, source) {
+  const guide = ensureGuide();
+  heldByInput = { id, source };
+  interaction = { ...interaction, grabbed: true, selected: id === 'tap' ? 'burette' : id, hoverId: id };
+  bench3d?.setSelectedByName(id === 'tap' ? 'burette' : id);
+  setHandFeedback(grabFeedback(id, source));
+  guide.handleGrab(id);
+  if (id === 'tap' && guide.aliquotReady && !streamTimer) toggleStream();
+  render();
+}
+
+function releaseByInput(source, scenePos = null) {
+  if (!heldByInput) {
+    setHandFeedback('Nothing is being held right now.');
+    return false;
+  }
+  const { id } = heldByInput;
+  heldByInput = null;
+  if (id === 'tap' && streamTimer) toggleStream();
+  interaction = { ...interaction, grabbed: false, hoverId: null };
+  const guide = ensureGuide();
+  const at = scenePos ? sceneToBench(scenePos) : { x: 0.42, y: 0.68 };
+  const flaskPos = grabController.positionOf('flask');
+  if ((id === 'pipette' || id === 'indicator') && isOverFlask(at, flaskPos)) {
+    guide.handleRelease(id, at, flaskPos);
+    bench3d?.setApparatusHome(id);
+  } else {
+    guide.handleRelease(id, at, flaskPos);
+    setHandFeedback(releaseFeedback(id));
+  }
+  render();
+  saveSession();
+  return true;
+}
+
+function performNextStep() {
+  const vm = controller.viewModel();
+  const step = vm.currentStep;
+  const guide = ensureGuide();
+  if (!step) { setHandFeedback('All procedure steps are complete. Say "finish and score" when you are ready.'); return true; }
+  if (step === 'rinse-burette') { afterAction(controller.chooseBuretteRinse('titrant')); setHandFeedback('Burette rinsed with titrant. Next: fill the burette.'); }
+  else if (step === 'fill-burette') { afterAction(controller.fillBurette({ funnelRemoved: true, bubbleExpelled: true })); setHandFeedback('Burette filled. Next: pipette the aliquot.'); }
+  else if (step === 'pipette') { afterAction(controller.choosePipetteRinse('analyte')); setHandFeedback('Aliquot added to the flask. Next: add the indicator.'); }
+  else if (step === 'indicator') { afterAction(controller.addIndicator(vm.plan.indicator)); setHandFeedback('Indicator added. Next: rough titre — stream, swirl, watch for the colour change.'); }
+  else if (step === 'rough') { setHandFeedback('Rough titre: stream titrant while swirling until the colour just changes, then say "record titre".'); }
+  else if (step === 'accurate') { setHandFeedback('Accurate titres: add drop by drop near the endpoint, swirling continuously. Say "drop", "swirl", then "record titre".'); }
+  else if (step === 'read') { setHandFeedback('Read the meniscus at eye level to the nearest 0.05 cm3 and enter it in the Notebook.'); }
+  else if (step === 'concordant') { setHandFeedback('Repeat until two titres agree within 0.10 cm3. Say "new aliquot" to go again.'); }
+  else if (step === 'calculate') { setHandFeedback('Average the concordant titres and calculate in the Notebook, then say "finish and score".'); }
+  void guide;
+  return true;
+}
+
+// One entry point for spoken and typed commands. Returns true when a
+// command was understood and acted on.
+function performCommand(parsed, source = 'voice') {
+  if (!parsed?.command) return false;
+  document.body.dataset.lastCommand = parsed.command;
+  issueLog.event(`Command (${source}): ${parsed.command}${parsed.target ? ` ${parsed.target}` : ''}`);
+  switch (parsed.command) {
+    case 'grab': grabByInput(parsed.target ?? 'flask', source); return true;
+    case 'release': return releaseByInput(source);
+    case 'select': {
+      const id = parsed.target ?? 'flask';
+      interaction = { ...interaction, selected: id, hoverId: id };
+      bench3d?.setSelectedByName(id);
+      setHandFeedback(`Selected: ${apparatusName(id)}.`);
+      render();
+      return true;
+    }
+    case 'rinseBurette': afterAction(controller.chooseBuretteRinse('titrant')); setHandFeedback('Burette rinsed with titrant.'); return true;
+    case 'fillBurette': afterAction(controller.fillBurette({ funnelRemoved: true, bubbleExpelled: true })); setHandFeedback('Burette filled.'); return true;
+    case 'pipetteAliquot': afterAction(controller.choosePipetteRinse('analyte')); setHandFeedback('Aliquot added to the flask.'); return true;
+    case 'addIndicator': afterAction(controller.addIndicator(controller.viewModel().plan.indicator)); setHandFeedback('Indicator added.'); return true;
+    case 'nextStep': return performNextStep();
+    case 'finishScore': finishAndScore(); setHandFeedback('Practical finished. Your results are on the Results tab.'); return true;
+    case 'drop': afterAction(controller.drop(source)); return true;
+    case 'singleDrop': afterAction(controller.singleDrop(source)); return true;
+    case 'streamStart': if (!streamTimer) toggleStream(); return true;
+    case 'streamStop': if (streamTimer) toggleStream(); return true;
+    case 'swirl': bench3d?.pulseSwirl(); afterAction(controller.swirl(source)); return true;
+    case 'recordTitre': afterAction(controller.recordTitre()); return true;
+    case 'hint': copilotAsk(false); return true;
+    case 'reset': afterAction(controller.resetAliquot()); ensureGuide().reset(); return true;
+    default: return false;
   }
 }
 
@@ -811,6 +1090,7 @@ function applyLayout(layout) {
 
 function applyScreen(screen, { scroll = true } = {}) {
   currentScreen = normalizeScreen(screen);
+  issueLog.event(`Screen: ${currentScreen}`);
   document.body.dataset.screen = currentScreen;
   document.querySelectorAll('[data-screen-btn]').forEach((b) => {
     const active = b.dataset.screenBtn === currentScreen;
@@ -980,6 +1260,11 @@ function wireExtras() {
       setAccountStatus('Sign-in is starting up — try again in a moment. Your work keeps saving on this device.');
     }
   });
+  $('btn-report-problem')?.addEventListener('click', openReportPanel);
+  $('btn-report-problem-bench')?.addEventListener('click', openReportPanel);
+  $('btn-problem-notice-report')?.addEventListener('click', () => { openReportPanel(); void copyProblemReport(); });
+  $('btn-copy-report')?.addEventListener('click', () => void copyProblemReport());
+  $('btn-close-report')?.addEventListener('click', () => { const panel = $('report-panel'); if (panel) panel.hidden = true; });
   $('btn-bench-gesture')?.addEventListener('click', () => {
     if (handLoopRunning) { stopHandTracking(); return; }
     const chk = $('chk-hand'); if (chk) chk.checked = true;
@@ -1126,46 +1411,135 @@ function wireExtras() {
     if (errList) errList.innerHTML = imported.errors.map((er) => `<li>${texts[er.index]?.name ?? `file ${er.index + 1}`}: ${er.errors.join(' ')}</li>`).join('');
   });
 
-  // Voice control.
-  setText('voice-commands', VOICE_COMMANDS.map((c) => `"${c.phrases[0]}"`).join(' · '));
+  // Voice + typed commands (v1.0.5). Spoken recognition where the
+  // browser truly supports it; honest plain-language fallback plus a
+  // typed command box everywhere else, including the installed app.
+  setText('voice-commands', '"grab the flask" · "release" · "rinse burette" · "fill burette" · "next step" · "stream" · "drop" · "stop" · "swirl" · "record titre" · "finish and score"');
   let voiceOn = false;
+  const setVoiceListening = (on) => {
+    voiceOn = on;
+    const btn = $('btn-voice');
+    if (btn) {
+      btn.textContent = on ? '🎤 Stop voice control' : '🎤 Start voice control';
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    const pill = $('voice-listening');
+    if (pill) pill.hidden = !on;
+  };
+  const voiceInfo = voiceSupportInfo();
+  if (!voiceInfo.supported) {
+    setText('voice-status', voiceInfo.message);
+    const btn = $('btn-voice');
+    if (btn) { btn.disabled = true; btn.textContent = '🎤 Voice unavailable here'; }
+  }
   $('btn-voice')?.addEventListener('click', () => {
     if (voiceOn && voiceControl) {
-      voiceOn = false;
       voiceControl.stop();
-      $('btn-voice').textContent = '🎤 Start voice control';
-      setText('voice-status', 'Voice off.');
+      setVoiceListening(false);
+      setText('voice-status', 'Voice off. Typed commands still work below.');
       return;
     }
     voiceControl = createVoiceControl({
       onCommand: (parsed) => {
-        setText('voice-status', `Heard: "${parsed.transcript}" → ${parsed.command ?? 'no command matched'}`);
-        if (!parsed.command) return;
-        if (parsed.command === 'drop') afterAction(controller.drop());
-        else if (parsed.command === 'singleDrop') afterAction(controller.singleDrop());
-        else if (parsed.command === 'streamStart') { if (!streamTimer) toggleStream(); }
-        else if (parsed.command === 'streamStop') { if (streamTimer) toggleStream(); }
-        else if (parsed.command === 'swirl') { bench3d?.pulseSwirl(); afterAction(controller.swirl()); }
-        else if (parsed.command === 'recordTitre') afterAction(controller.recordTitre());
-        else if (parsed.command === 'hint') copilotAsk(false);
-        else if (parsed.command === 'reset') afterAction(controller.resetAliquot());
+        const label = parsed.command ? parsed.command : 'no command matched';
+        setText('voice-status', `Heard: "${parsed.rawTranscript || parsed.transcript}" \u2192 ${label}. Listening…`);
+        performCommand(parsed, 'voice');
       },
-      onError: (err) => setText('voice-status', `Voice: ${err.message ?? err}`),
+      onError: (err) => {
+        const message = voiceErrorMessage(err);
+        setText('voice-status', message);
+        if (!/nothing was heard/i.test(message)) setVoiceListening(false);
+      },
     });
     if (!voiceControl.supported) {
-      setText('voice-status', 'Voice control is not supported here. Touch and gesture control remain fully available.');
-      $('btn-voice').disabled = true;
+      setText('voice-status', voiceControl.message);
       return;
     }
-    voiceOn = true;
     // Recognition is single-utterance; restart while voice mode is on.
     if (voiceControl.recognition) {
       voiceControl.recognition.onend = () => { if (voiceOn) { try { voiceControl.recognition.start(); } catch { /* restart race */ } } };
     }
-    voiceControl.start();
-    setText('voice-status', 'Listening… say a command (the recognized command is shown here so you can verify it).');
-    $('btn-voice').textContent = '🎤 Stop voice control';
+    if (voiceControl.start()) {
+      setVoiceListening(true);
+      setText('voice-status', voiceControl.message);
+    }
   });
+  $('voice-typed-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const input = $('voice-typed-input');
+    const text = input?.value?.trim() ?? '';
+    if (!text) return;
+    const parsed = parseVoiceCommand(text);
+    if (!parsed.command) {
+      setText('voice-status', `Typed: "${text}" \u2192 no command matched. Try "grab the flask", "stream", "drop", "swirl", "record titre" or "next step".`);
+      return;
+    }
+    setText('voice-status', `Typed: "${text}" \u2192 ${parsed.command}.`);
+    performCommand(parsed, 'typed');
+    if (input) input.value = '';
+  });
+
+  // 2D fallback bench: drag the flask with finger or mouse. Vertical
+  // finger drags still scroll the page; sideways drags move the flask.
+  const benchCanvas = $('bench-canvas');
+  if (benchCanvas) {
+    let canvasDrag = null;
+    benchCanvas.addEventListener('pointerdown', (e) => {
+      const rect = benchCanvas.getBoundingClientRect();
+      const fx = (e.clientX - rect.left) / rect.width;
+      const fy = (e.clientY - rect.top) / rect.height;
+      const off = interaction.flaskOffset2d ?? { x: 0, y: 0 };
+      if (fx >= 0.30 + off.x && fx <= 0.52 + off.x && fy >= 0.55 + off.y && fy <= 0.85 + off.y) {
+        canvasDrag = {
+          pointerId: e.pointerId, pointerType: e.pointerType || 'mouse',
+          startX: e.clientX, startY: e.clientY, active: false,
+          baseOffset: { ...off }, lastAngle: null, angleAccum: 0,
+        };
+      }
+    });
+    benchCanvas.addEventListener('pointermove', (e) => {
+      if (!canvasDrag || e.pointerId !== canvasDrag.pointerId) return;
+      const dx = e.clientX - canvasDrag.startX;
+      const dy = e.clientY - canvasDrag.startY;
+      if (!canvasDrag.active) {
+        const decision = dragDecision({ pointerType: canvasDrag.pointerType, dx, dy });
+        if (decision === 'scroll') { canvasDrag = null; return; }
+        if (decision !== 'drag') return;
+        canvasDrag.active = true;
+        heldByInput = { id: 'flask', source: 'pointer' };
+        interaction = { ...interaction, grabbed: true, selected: 'flask', hoverId: 'flask' };
+        setHandFeedback(grabFeedback('flask', 'pointer'));
+        benchCanvas.setPointerCapture?.(e.pointerId);
+      }
+      const rect = benchCanvas.getBoundingClientRect();
+      const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+      interaction.flaskOffset2d = {
+        x: clamp(canvasDrag.baseOffset.x + dx / rect.width, -0.24, 0.42),
+        y: clamp(canvasDrag.baseOffset.y + dy / rect.height, -0.45, 0.12),
+      };
+      const angle = Math.atan2(dy, dx);
+      if (canvasDrag.lastAngle != null) {
+        let delta = angle - canvasDrag.lastAngle;
+        if (delta > Math.PI) delta -= 2 * Math.PI;
+        if (delta < -Math.PI) delta += 2 * Math.PI;
+        canvasDrag.angleAccum += delta;
+        if (Math.abs(canvasDrag.angleAccum) >= Math.PI) {
+          canvasDrag.angleAccum = 0;
+          afterAction(controller.swirl('pointer'));
+        }
+      }
+      canvasDrag.lastAngle = angle;
+      render();
+    });
+    const endCanvasDrag = (e) => {
+      if (!canvasDrag || e.pointerId !== canvasDrag.pointerId) return;
+      const wasActive = canvasDrag.active;
+      canvasDrag = null;
+      if (wasActive) releaseByInput('pointer');
+    };
+    benchCanvas.addEventListener('pointerup', endCanvasDrag);
+    benchCanvas.addEventListener('pointercancel', endCanvasDrag);
+  }
 
   $('btn-clear-session')?.addEventListener('click', () => {
     try { localStorage.removeItem(SESSION_KEY); } catch { /* ignore */ }
@@ -1231,12 +1605,7 @@ function wire() {
     }
     return controller.submitCalculation({ averageCm3, concentrationMolDm3 });
   });
-  $('btn-finish-score')?.addEventListener('click', () => {
-    renderResults(controller.results());
-    render();
-    saveSession();
-    void cloud?.saveResult(serializeResultForCloud(controller.exportSession()));
-  });
+  $('btn-finish-score')?.addEventListener('click', finishAndScore);
   $('btn-export')?.addEventListener('click', () => {
     const data = controller.exportSession();
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -1288,8 +1657,10 @@ function wire() {
 
   $('btn-camera-start')?.addEventListener('click', startHandTracking);
   $('btn-camera-stop')?.addEventListener('click', stopHandTracking);
-  $('sensitivity-range')?.addEventListener('input', () => {
-    recognizer = makeRecognizer();
+  $('sensitivity-range')?.addEventListener('input', (e) => {
+    // Higher sensitivity = hand needs to close less to grab.
+    const v = Number(e.target.value ?? 1);
+    grabController = createGrabController({ closeThreshold: Math.max(0.38, Math.min(0.72, 0.62 - 0.12 * v)) });
     saveSession();
   });
   $('source-mode')?.addEventListener('change', (e) => {
@@ -1364,25 +1735,57 @@ async function init() {
   if (container) {
     bench3d = await initBench3D(container, {
       reducedMotion,
-      onFlaskDrag: (dragEvent) => {
-        if (dragEvent.phase === 'swirl') afterAction(controller.swirl('drag'));
-        else if (dragEvent.phase === 'move') interaction = { ...interaction, grabbed: true, flaskTarget: { x: dragEvent.x, y: dragEvent.y }, swirling: Math.abs(dragEvent.x) > 0.05 };
-        else if (dragEvent.phase === 'end') interaction = { ...interaction, grabbed: false, flaskTarget: null, swirling: false };
+      onApparatusDrag: (dragEvent) => {
+        if (dragEvent.phase === 'start') {
+          heldByInput = { id: dragEvent.id, source: 'pointer' };
+          interaction = { ...interaction, grabbed: true, selected: dragEvent.id, hoverId: dragEvent.id };
+          setHandFeedback(grabFeedback(dragEvent.id, 'pointer'));
+          ensureGuide().handleGrab(dragEvent.id);
+        } else if (dragEvent.phase === 'swirl') {
+          bench3d?.pulseSwirl();
+          afterAction(controller.swirl('pointer'));
+        } else if (dragEvent.phase === 'move') {
+          interaction = { ...interaction, grabbed: true, hoverId: dragEvent.id };
+        } else if (dragEvent.phase === 'end') {
+          releaseByInput('pointer', dragEvent.scene);
+          return;
+        }
         render();
       },
-      onSelect: (name) => { interaction.selected = name; setText('gesture-status', name ? `Selected: ${name}` : ''); },
+      onTapHold: (holdEvent) => {
+        if (holdEvent.phase === 'start') {
+          // Press-and-hold the burette runs titrant; a quick tap only
+          // selects it. Letting go stops the stream.
+          clearTimeout(tapHoldTimer);
+          tapHoldTimer = setTimeout(() => {
+            heldByInput = { id: 'tap', source: 'pointer' };
+            interaction = { ...interaction, grabbed: true, selected: 'burette', hoverId: 'tap' };
+            setHandFeedback('Burette tap open - titrant is flowing. Let go to stop.');
+            ensureGuide().handleGrab('tap');
+            if (!streamTimer) toggleStream();
+            render();
+          }, 250);
+        } else {
+          clearTimeout(tapHoldTimer);
+          if (heldByInput?.id === 'tap' && heldByInput.source === 'pointer') releaseByInput('pointer');
+        }
+      },
+      onSelect: (name) => {
+        interaction.selected = name;
+        setText('gesture-status', name ? `Selected: ${apparatusName(name)}. Drag it to move it${name === 'burette' ? '; press and hold to run titrant' : ''}.` : '');
+      },
       onError: () => {
         use3D = false;
         container.hidden = true;
         $('bench-canvas').hidden = false;
-        setText('bench-mode', '2D bench · touch and gesture controls fully active');
+        setText('bench-mode', 'Simple bench · drag the flask with finger or mouse · touch, voice and gesture controls fully active');
         render();
       },
     });
     if (bench3d) {
       use3D = true;
       $('bench-canvas').hidden = true;
-      setText('bench-mode', '3D bench · drag sideways to look around · tap apparatus to select · swipe up or down to scroll');
+      setText('bench-mode', 'Drag apparatus with finger or mouse · hold the burette to run titrant · sideways drag on empty bench looks around · swipe up or down to scroll');
       render();
     }
   }

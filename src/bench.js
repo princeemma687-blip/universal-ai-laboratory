@@ -492,7 +492,7 @@ export function createBenchController(preset = PRESETS[0]) {
       const vm = viewModel();
       const res = scored ? results() : null;
       return {
-        app: 'universal-ai-laboratory', version: '1.0.3', exportedAt: new Date().toISOString(),
+        app: 'universal-ai-laboratory', version: '1.0.5', exportedAt: new Date().toISOString(),
         question: {
           presetId: currentPreset.id ?? 'custom',
           analyte: session.plan.analyte, titrant: session.plan.titrant,
@@ -519,7 +519,7 @@ export function createBenchController(preset = PRESETS[0]) {
 // ---------------------------------------------------------------------------
 // Canvas fallback bench (used when WebGL/Three.js is unavailable).
 // ---------------------------------------------------------------------------
-export function drawBench(ctx, vm, width, height, theme = 'dark') {
+export function drawBench(ctx, vm, width, height, theme = 'dark', flaskOffset = { x: 0, y: 0 }) {
   const pal = theme === 'light'
     ? { benchTop: '#d7e6f2', stand: '#5b7d9c', line: '#2c5f7c', text: '#10233b' }
     : { benchTop: '#10233d', stand: '#8fb8d8', line: '#cfe8ff', text: '#e8f4ff' };
@@ -547,8 +547,8 @@ export function drawBench(ctx, vm, width, height, theme = 'dark') {
     if (i % 5 === 0) ctx.fillText(String(i * 5), bx + bw + 15, y + 3);
   }
   ctx.fillRect(bx + bw / 2 - 2, by + bh, 4, 18);
-  const fx = width * 0.30;
-  const fy = height * 0.60;
+  const fx = width * (0.30 + (flaskOffset.x ?? 0));
+  const fy = height * (0.60 + (flaskOffset.y ?? 0));
   const fw = width * 0.22;
   const fh = height * 0.20;
   ctx.strokeStyle = pal.line;

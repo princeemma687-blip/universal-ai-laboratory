@@ -432,3 +432,69 @@ button:active, button.pressed { transform: scale(0.96); }
 @media (prefers-reduced-motion: reduce) {
   .gesture-dot, .tab-bar button.active .tab-icon { animation: none; }
 }
+
+/* ---- v1.0.4: virtual hand overlay + plain-language hand feedback ---- */
+#bench-stage { position: relative; }
+#hand-overlay {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  pointer-events: none; z-index: 3;
+}
+.hand-feedback {
+  position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%);
+  z-index: 4; margin: 0; max-width: 94%; text-align: center;
+  background: rgba(8, 24, 44, 0.88); color: #e8f4ff;
+  border: 1px solid var(--accent); border-radius: 999px;
+  padding: 8px 16px; font-size: 15px; font-weight: 600; line-height: 1.35;
+  pointer-events: none;
+}
+.hand-feedback[hidden] { display: none; }
+
+.problem-notice {
+  background: #fff3cd; color: #5c4300; border: 1px solid #e0a800;
+  border-radius: 12px; padding: 10px 14px; font-weight: 600;
+}
+.problem-notice[hidden] { display: none; }
+.report-panel {
+  border: 1px solid var(--accent); border-radius: 14px; padding: 14px;
+  margin: 10px 0; background: var(--panel2);
+}
+.report-panel[hidden] { display: none; }
+.report-panel textarea {
+  width: 100%; box-sizing: border-box; font-family: monospace; font-size: 12px;
+  border-radius: 10px; padding: 10px;
+}
+
+/* ---- v1.0.5: voice + typed commands, touch/mouse dragging ---- */
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.voice-box {
+  margin-top: 12px; border: 1px solid var(--border); border-radius: 14px;
+  padding: 12px 14px; background: var(--panel2);
+}
+.voice-box h3 { margin: 0 0 6px; }
+.voice-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 8px 0; }
+#btn-voice {
+  min-height: 48px; padding: 10px 18px; border-radius: 999px; font-weight: 700;
+  background: linear-gradient(92deg, var(--accent), var(--accent-bright)); color: #fff; border: none;
+  box-shadow: var(--glow);
+}
+#btn-voice[aria-pressed="true"] { background: linear-gradient(92deg, var(--pink), var(--accent)); }
+#btn-voice:disabled { opacity: 0.55; box-shadow: none; }
+.voice-listening {
+  display: inline-flex; gap: 8px; align-items: center; font-weight: 700; font-size: 13px;
+  background: var(--accent-soft); border: 1px solid var(--accent); color: var(--text);
+  padding: 8px 14px; border-radius: 999px;
+}
+.voice-listening[hidden] { display: none; }
+.voice-dot {
+  width: 10px; height: 10px; border-radius: 50%; background: var(--bad, #c0392b); flex: none;
+  animation: gesture-pulse 1.2s ease-out infinite;
+}
+.voice-typed-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.voice-typed-row input {
+  flex: 1 1 220px; min-height: 48px; border-radius: 12px; padding: 10px 14px;
+  border: 1px solid var(--border); background: var(--panel); color: var(--text); font-size: 15px;
+}
+.voice-typed-row button { min-height: 48px; padding: 10px 18px; font-weight: 700; }
+#bench3d-container canvas { cursor: grab; }
+#bench-canvas { touch-action: pan-y; cursor: grab; }
+@media (prefers-reduced-motion: reduce) { .voice-dot { animation: none; } }

@@ -1,7 +1,7 @@
 // Universal AI Laboratory service worker — offline after first load.
 // App shell is cache-first; CDN runtime assets (Three.js, MediaPipe) are
 // runtime-cached on first successful fetch, then served from cache offline.
-const VERSION = 'ual-v4-2026-12-22';
+const VERSION = 'ual-v6-2026-12-25';
 const SHELL_CACHE = `${VERSION}-shell`;
 const RUNTIME_CACHE = `${VERSION}-runtime`;
 
@@ -31,6 +31,9 @@ const SHELL = [
   './src/qr.js',
   './src/teacher.js',
   './src/voice.js',
+  './src/pointer.js',
+  './src/handcontrol.js',
+  './src/report.js',
   './src/assets-manifest.js',
   './examples/ups-lite-ethanoic.json',
 ];

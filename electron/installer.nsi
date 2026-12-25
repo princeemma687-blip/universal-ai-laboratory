@@ -3,7 +3,7 @@
 !include "MUI2.nsh"
 
 Name "Universal AI Laboratory"
-OutFile "..\release\Universal AI Laboratory Setup 1.0.3.exe"
+OutFile "..\release\Universal AI Laboratory Setup 1.0.5.exe"
 InstallDir "$LOCALAPPDATA\Programs\Universal AI Laboratory"
 InstallDirRegKey HKCU "Software\UniversalAILaboratory" "InstallDir"
 RequestExecutionLevel user
@@ -14,8 +14,8 @@ VIAddVersionKey "ProductName" "Universal AI Laboratory"
 VIAddVersionKey "CompanyName" "PrinceDevs"
 VIAddVersionKey "FileDescription" "Universal AI Laboratory - hand-tracked 3D titration practical simulator"
 VIAddVersionKey "LegalCopyright" "PrinceDevs"
-VIProductVersion "1.0.3.0"
-VIAddVersionKey "FileVersion" "1.0.3.0"
+VIProductVersion "1.0.5.0"
+VIAddVersionKey "FileVersion" "1.0.5.0"
 
 !define MUI_FINISHPAGE_RUN "$INSTDIR\Universal AI Laboratory.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Open Universal AI Laboratory now"

@@ -12,6 +12,28 @@ V2). Fresh code only; no code reused from earlier projects. The governing
 spec is Prince's Universal AI Laboratory Master Blueprint v2; V1 is scoped to
 titration practicals that handle any question within the supported families.
 
+## Status — V1.0.5 (25 Dec 2026)
+
+Laptop-first build (Windows installer is the priority deliverable):
+- ✅ Voice control of the practical: "grab the flask", "release",
+  "rinse burette", "fill burette", "next step", "stream", "drop",
+  "stop", "swirl", "record titre", "finish and score", apparatus
+  selection by name. Spoken recognition runs in Chrome/Edge; inside
+  the installed desktop app there is no speech service, so the app
+  says so plainly and a typed command box runs the identical commands.
+- ✅ Touch + mouse: press-drag-release moves the flask, pipette,
+  indicator and wash bottles with the same grab feedback as hand
+  mode; tap/click selects; press-and-hold the burette runs titrant.
+  Vertical finger drags still scroll the page on phones.
+- ✅ Data honesty in-app: practical, hand tracking, dragging and
+  typed commands work fully offline; data is used only for optional
+  sign-in sync, AI copilot answers, and spoken commands in a browser.
+- Includes the unpushed v1.0.4 work: small virtual hand on the bench,
+  close-to-grab / open-to-release with plain-language feedback
+  ("you have grabbed the conical flask"), guided hand-only titration
+  to reading/results, adaptive tracking performance, and a copyable
+  "Report a problem" log.
+
 ## Status — V1.0.3 (22 Dec 2026)
 
 Fix build from Prince's real-phone verdict on v1.0.2:
@@ -250,15 +272,19 @@ functions to form fields; no DOM lives in the module):
 
 ## Voice commands (`src/voice.js`)
 
-Say: **add drop · single drop · start stream · stop · swirl · record
-titre · hint · new aliquot**. The parser is case/punctuation tolerant,
-prefers the longest matching phrase ("single drop" never becomes
-"drop"), always lets stop win ("stop the stream" stops), and returns
-no command for unrecognized speech instead of guessing. Recognition
-uses the browser's Web Speech API where available; where it is not,
-the helper reports unsupported and touch/hand control continues
-unchanged. Recognition quality varies with browser, microphone and
-room noise — the UI should show the recognized command as it acts.
+Say or type: **grab the flask · release · rinse burette · fill
+burette · next step · stream · drop · stop · swirl · record titre ·
+finish and score · hint · new aliquot**. The parser is
+case/punctuation tolerant, prefers the longest matching phrase
+("single drop" never becomes "drop", "drop it" releases instead of
+adding titrant), always lets stop win ("stop the stream" stops), and
+returns no command for unrecognized speech instead of guessing.
+Spoken recognition uses the browser's built-in speech service where
+available (Chrome/Edge; the vendor may receive the audio, which uses
+data). Inside the installed desktop app there is no speech service:
+the app says so plainly and the typed command box runs the identical
+command layer. Recognition quality varies with browser, microphone
+and room noise — the UI shows the recognized command as it acts.
 
 ## Asset factory (`tools/asset-factory.mjs`)
 
